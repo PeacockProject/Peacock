@@ -507,6 +507,18 @@ fi
 if [ -e "$ROOT/sbin/peacock-init" ] && [ ! -e "$ROOT/sbin/init" ]; then
 	ln -sf peacock-init "$ROOT/sbin/init"
 fi
+# Link busybox applets lacking a real binary (ls/grep/ip/sed/wget/...). Runs after the full base
+# install so util-linux's real tools are present + skipped. chroot so the helper's absolute paths
+# resolve inside the base (aarch64 runs via the image chroot's qemu binfmt).
+if [ -x "$ROOT/usr/sbin/peacock-busybox-links" ]; then
+	chroot "$ROOT" /usr/sbin/peacock-busybox-links 2>/dev/null || echo "WARN: busybox applet linking failed" >&2
+fi
+# depmod so modprobe resolves wifi module deps on the base. Host depmod -b works on the target
+# arch (it only parses module metadata). Modules live at /lib/modules.
+KVER="$(ls "$ROOT/lib/modules" 2>/dev/null | head -1)"
+if [ -n "$KVER" ] && command -v depmod >/dev/null 2>&1; then
+	depmod -b "$ROOT" "$KVER" 2>/dev/null || echo "WARN: depmod failed" >&2
+fi
 `, baseRoot, flavor)
 	if err := execCommand("sudo", "sh", "-c", script); err != nil {
 		return fmt.Errorf("writing base layout: %w", err)
