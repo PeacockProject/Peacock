@@ -23,6 +23,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -56,8 +57,12 @@ type InstallRequestDTO struct {
 // installer package requires "/dev/" prefixing. We add it if missing.
 func (r InstallRequestDTO) toConfig() installer.Config {
 	disk := r.TargetDiskNode
-	if disk != "" && len(disk) >= 4 && disk[:5] != "/dev/" {
-		// "/dev/" is 5 chars; tolerate already-prefixed nodes
+	// Prefix bare kernel names. The old guard was `len(disk) >= 4 && disk[:5]`,
+	// which both PANICKED on a 4-char node ("sda1" -> slicing [:5] is out of
+	// range) and silently skipped the 3-char nodes that matter most ("sda"),
+	// leaving them to fail Validate's "/dev/" check. strings.HasPrefix has
+	// neither problem.
+	if disk != "" && !strings.HasPrefix(disk, "/dev/") {
 		disk = "/dev/" + disk
 	}
 	return installer.Config{
@@ -96,6 +101,9 @@ func (a *App) StartInstall(req InstallRequestDTO) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
+	// Drop any previous attempt's output so a retry doesn't open on stale logs.
+	a.ClearLog("install:log")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	a.registerInstall(installID, cancel)
@@ -154,7 +162,14 @@ func (a *App) forwardProgress(progress <-chan installer.Progress, doneFwd chan<-
 
 // emit is a nil-safe wrapper around wails runtime.EventsEmit so unit
 // tests that build an App without a running Wails runtime don't panic.
+//
+// Log payloads are also accumulated in appLog so a view that mounts late (or
+// after a failure) can backfill via GetLog instead of showing an empty pane.
+// Recorded even when ctx is nil, so the history survives a pre-runtime start.
 func (a *App) emit(event string, payload string) {
+	if strings.HasSuffix(event, ":log") {
+		appLog.append(event, []byte(payload))
+	}
 	if a.ctx == nil {
 		return
 	}

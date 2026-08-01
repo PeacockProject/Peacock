@@ -4,7 +4,18 @@
  * it, and the builder mounts it as a preview behind the Home screen's
  * "Install PeacockOS on this computer" button. `previewNote` defaults
  * OFF so the installer binary (which passes no prop) shows no strip;
- * the builder's App.jsx passes it explicitly. */
+ * the builder's App.jsx passes it explicitly.
+ *
+ * THE `api` PROP IS WHAT MAKES THIS REAL. This file is shared by both
+ * binaries, and it must NOT import an api module directly: it lives in
+ * the builder's tree and is reached from the installer through a
+ * symlink, so a bare `./api.js` import always resolves to the BUILDER's
+ * api (which has no ListDisks/StartInstall) no matter who mounts it.
+ * So the API is injected instead:
+ *   - installer passes its real bindings  -> real disks, real install
+ *   - builder passes nothing              -> mock disks, simulated run
+ * That keeps the builder's preview safe (it must never partition a
+ * disk) while the installer drives the actual pipeline. */
 import React from "react";
 import { AppShell, PK, Btn, Head, SRow, Field, Seg, Toggle, FULL, HEAD } from "./shared.jsx";
 import { RunScreen, INSTALL_PHASES, installScript, InstallDone } from "./Run.jsx";
@@ -21,6 +32,8 @@ const KEYBOARDS = [
   { id: "de", name: "German", m: "QWERTZ" }, { id: "fr", name: "French", m: "AZERTY" },
   { id: "nl", name: "Dutch", m: "QWERTY" }, { id: "es", name: "Spanish", m: "QWERTY" },
 ];
+// Mock disks — used ONLY when no api is injected (the builder's preview, or a
+// plain `npm run dev`). The installer replaces these with ListDisks() output.
 const DISKS = [
   { name: "Internal · eMMC", node: "mmcblk0", meta: "samsung-jflte", cap: "16 GB" },
   { name: "microSD", node: "mmcblk1", meta: "removable", cap: "64 GB" },
@@ -34,12 +47,15 @@ const Lbl = ({ k, warn, children }) => (
   <div className="lblrow"><span className="lk">{k}{warn ? <small style={{ color: "#C2553B" }}>{warn}</small> : null}</span>{children}</div>
 );
 
-export default function InstallFlow({ onHome, appClass, previewNote = false }) {
+export default function InstallFlow({ onHome, appClass, previewNote = false, api = null }) {
   const [step, setStep] = React.useState(0);
   const [lang, setLang] = React.useState("English");
   const [region, setRegion] = React.useState(REGIONS[0]);
   const [kb, setKb] = React.useState(KEYBOARDS[0]);
   const [disk, setDisk] = React.useState(null);
+  const [disks, setDisks] = React.useState(DISKS);
+  const [disksErr, setDisksErr] = React.useState("");
+  const [startErr, setStartErr] = React.useState("");
   const [partMode, setPartMode] = React.useState("erase");
   const [fullname, setFullname] = React.useState("");
   const [username, setUsername] = React.useState("");
@@ -49,6 +65,39 @@ export default function InstallFlow({ onHome, appClass, previewNote = false }) {
   const [autologin, setAutologin] = React.useState(true);
   const [running, setRunning] = React.useState(false);
   const [idone, setIdone] = React.useState(false);
+
+  // Real disks, when an api is injected. ListDisks already excludes the live
+  // medium itself, so the USB you booted from can't be offered as a target.
+  React.useEffect(() => {
+    if (!api || typeof api.ListDisks !== "function") return;
+    let live = true;
+    api.ListDisks()
+      .then(ds => { if (live && Array.isArray(ds)) { setDisks(ds); setDisksErr(ds.length ? "" : "no installable disks found"); } })
+      .catch(e => { if (live) setDisksErr(String(e && e.message ? e.message : e)); });
+    return () => { live = false; };
+  }, [api]);
+
+  // Kick off the real install, then hand over to RunScreen — which is already
+  // subscribed to the install:* Wails events this produces. Without an api we
+  // stay on the simulated script (builder preview / dev mode).
+  const beginInstall = React.useCallback(async () => {
+    setStartErr("");
+    if (api && typeof api.StartInstall === "function") {
+      try {
+        await api.StartInstall({
+          targetDiskNode: disk.node,
+          partMode,
+          username, fullname, password: pw, autologin,
+          hostname,
+          locale: lang, keymap: kb.id, timezone: region.tz,
+        });
+      } catch (e) {
+        setStartErr(String(e && e.message ? e.message : e));
+        return; // stay on the summary so the error is visible + retryable
+      }
+    }
+    setRunning(true);
+  }, [api, disk, partMode, username, fullname, pw, autologin, hostname, lang, kb, region]);
 
   const setName = (v) => { setFullname(v); if (!username || username === slug(fullname)) setUsername(slug(v)); };
   const acctOk = username.trim() && pw && pw === pw2;
@@ -80,7 +129,7 @@ export default function InstallFlow({ onHome, appClass, previewNote = false }) {
       <span className="hint">{step === 4 && !acctOk ? "enter a username & matching password" : `${ISTEPS[step]} · ${step + 1}/7`}</span>
       {step < 5
         ? <Btn variant="primary" ar="›" disabled={!canNext} onClick={() => setStep(step + 1)}>Continue</Btn>
-        : <Btn variant="grad" ar="→" onClick={() => setRunning(true)}>Install now</Btn>}
+        : <Btn variant="grad" ar="→" onClick={beginInstall}>Install now</Btn>}
     </div>
   );
 
@@ -150,8 +199,10 @@ export default function InstallFlow({ onHome, appClass, previewNote = false }) {
           {step === 3 && <React.Fragment>
             <Head c="STEP 04 / 07 · STORAGE" t="Where should it live?" s="Choose a disk to receive PeacockOS, and how to partition it." />
             <div className="mbody fade">
+              {disksErr && <div className="callout" style={{ borderLeftColor: "#C2553B", marginBottom: 14 }}>
+                <div className="ct">Couldn't list disks — {disksErr}</div></div>}
               <div className="rows" style={{ marginBottom: 18 }}>
-                {DISKS.map(d => (
+                {disks.map(d => (
                   <div key={d.node} className={"prow" + (disk && disk.node === d.node ? " on" : "")} onClick={() => setDisk(d)}>
                     <div className="ic"><span className="gi" /></div>
                     <div><div className="nm">{d.name}</div><div className="mt">{d.node} · {d.meta}</div></div>
@@ -199,6 +250,8 @@ export default function InstallFlow({ onHome, appClass, previewNote = false }) {
                 <PK src={HEAD} style={{ width: 28, height: 34, flex: "0 0 28px" }} className="pkfill" />
                 <div className="ct">PeacockOS will be installed to <b>{disk.name}</b> ({disk.node}), erasing its contents. The device will be bootable after a restart.</div>
               </div>
+              {startErr && <div className="callout" style={{ borderLeftColor: "#C2553B", marginTop: 12 }}>
+                <div className="ct"><b>Couldn't start the install</b> — {startErr}<br />Nothing has been written to the disk.</div></div>}
             </div>
           </React.Fragment>}
           </div>

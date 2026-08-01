@@ -35,11 +35,15 @@ const (
 // Percent is 0-100 within the current Phase (not overall). LogLine is
 // the raw subprocess output line that triggered this tick — it may be
 // empty for phase-boundary "tick" events.
+//
+// The json tags are load-bearing: this struct is marshalled straight onto the
+// Wails "install:phase" event, and Run.jsx reads `p.phase` / `p.percent`.
+// Without tags Go emits "Phase"/"Percent" and the progress bar never moves.
 type Progress struct {
-	Phase   Phase
-	Percent int
-	Message string
-	LogLine string
+	Phase   Phase  `json:"phase"`
+	Percent int    `json:"percent"`
+	Message string `json:"message"`
+	LogLine string `json:"logLine"`
 }
 
 // UserSpec describes the human account created on the target system.

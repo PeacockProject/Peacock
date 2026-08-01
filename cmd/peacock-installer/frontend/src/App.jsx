@@ -12,6 +12,11 @@
  * builder so the two binaries look pixel-identical at startup. */
 import React from "react";
 import InstallFlow from "./InstallFlow.jsx";
+// InstallFlow physically lives in the builder's tree (reached here via a
+// symlink), so its own `./api.js` would resolve to the BUILDER's api — which
+// has no ListDisks/StartInstall. We therefore inject OUR bindings explicitly;
+// that injection is the only thing that makes this binary actually install.
+import * as api from "./api.js";
 
 const ACCENTS = {
   iridescent: {
@@ -42,7 +47,7 @@ export default function App() {
   const onHome = React.useCallback(() => setIteration(n => n + 1), []);
   return (
     <div className="viewwrap">
-      <InstallFlow key={"i-" + iteration} onHome={onHome} appClass="" />
+      <InstallFlow key={"i-" + iteration} onHome={onHome} appClass="" api={api} />
     </div>
   );
 }
