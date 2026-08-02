@@ -130,6 +130,56 @@ func CreateLayout(ctx context.Context, disk string, layout Layout) error {
 	return nil
 }
 
+// looksLikePartition reports whether a /dev node names a partition rather than
+// a whole disk. It is the guard that keeps the two PartMode values honest:
+// "erase" repartitions its node, "partition" runs mkfs on its node, so handing
+// either the wrong kind of node destroys data the user did not agree to lose.
+//
+// Purely syntactic (no lsblk), so it also works for a node that doesn't exist
+// yet and stays usable in unit tests:
+//   /dev/sda3 -> true    /dev/sda        -> false
+//   /dev/nvme0n1p2 -> true    /dev/nvme0n1 -> false
+//   /dev/mmcblk0p1 -> true    /dev/mmcblk0 -> false
+func looksLikePartition(node string) bool {
+	if !strings.HasPrefix(node, "/dev/") {
+		return false
+	}
+	name := node[len("/dev/"):]
+	if name == "" {
+		return false
+	}
+	// nvme/mmcblk/loop put a literal 'p' between disk and partition index, and
+	// their disk names END in digits ("nvme0n1", "mmcblk0") — so trailing
+	// digits alone can't distinguish them; require the pNN suffix.
+	for _, pfx := range []string{"nvme", "mmcblk", "loop"} {
+		if strings.HasPrefix(name, pfx) {
+			// The separator 'p' must sit between digits: "loop0p2" is a
+			// partition, but "loop0" is a DISK whose own name contains a 'p'
+			// (in "loop") followed by digits — matching that would classify
+			// every loop device as a partition and let mkfs run over it.
+			if i := strings.LastIndex(name, "p"); i > 0 &&
+				allDigits(name[i-1:i]) && allDigits(name[i+1:]) {
+				return true
+			}
+			return false
+		}
+	}
+	// sd*/vd*/hd*: any trailing digit means a partition.
+	return allDigits(name[len(name)-1:])
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // PartitionNode maps a disk node + partition index → the partition device
 // node. e.g. ("/dev/sda", 1) → "/dev/sda1"; ("/dev/mmcblk0", 2) →
 // "/dev/mmcblk0p2".

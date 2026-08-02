@@ -43,6 +43,24 @@ func RunInstall(ctx context.Context, cfg Config, progress chan<- Progress) (err 
 		BootDev: PartitionNode(cfg.TargetDiskNode, 1),
 		RootDev: PartitionNode(cfg.TargetDiskNode, 2),
 	}
+	// PartMode="partition": the target IS the root partition and the disk's
+	// existing ESP becomes our boot partition. Resolved up front so a missing
+	// ESP fails before anything destructive happens.
+	installDisk := cfg.TargetDiskNode // what the bootloader stage installs to
+	if cfg.PartMode == "partition" {
+		installDisk = partitionToDisk(cfg.TargetDiskNode)
+		if installDisk == "" {
+			return fmt.Errorf("installer: cannot derive the parent disk of %q", cfg.TargetDiskNode)
+		}
+		esp, ferr := FindESP(ctx, installDisk)
+		if ferr != nil {
+			return ferr
+		}
+		parts = PartitionPaths{BootDev: esp, RootDev: cfg.TargetDiskNode}
+		// The ESP is pre-existing and FAT — force the vfat mount/fstab path
+		// regardless of what DetectBootMode guessed.
+		layout.BootFS = "vfat"
+	}
 
 	emit := func(p Progress) {
 		if progress == nil {
@@ -59,20 +77,36 @@ func RunInstall(ctx context.Context, cfg Config, progress chan<- Progress) (err 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	emit(Progress{Phase: PhasePartitioning, Percent: 0, Message: "creating partition table"})
-	if err := CreateLayout(ctx, cfg.TargetDiskNode, layout); err != nil {
-		return fmt.Errorf("partitioning: %w", err)
+	if cfg.PartMode == "partition" {
+		// Deliberately NO CreateLayout: the partition table is left exactly as
+		// the user arranged it, so anything else on the disk survives.
+		emit(Progress{Phase: PhasePartitioning, Percent: 100,
+			Message: fmt.Sprintf("using existing partition %s (partition table untouched)", parts.RootDev)})
+	} else {
+		emit(Progress{Phase: PhasePartitioning, Percent: 0, Message: "creating partition table"})
+		if err := CreateLayout(ctx, cfg.TargetDiskNode, layout); err != nil {
+			return fmt.Errorf("partitioning: %w", err)
+		}
+		emit(Progress{Phase: PhasePartitioning, Percent: 100, Message: "partition table created"})
 	}
-	emit(Progress{Phase: PhasePartitioning, Percent: 100, Message: "partition table created"})
 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	emit(Progress{Phase: PhaseFormatting, Percent: 0, Message: "formatting partitions"})
-	if err := FormatPartitions(ctx, parts, layout, "ROOT"); err != nil {
-		return fmt.Errorf("formatting: %w", err)
+	if cfg.PartMode == "partition" {
+		// Root only — the ESP is shared with the neighbouring OS.
+		if err := FormatRootOnly(ctx, parts.RootDev, "ROOT"); err != nil {
+			return fmt.Errorf("formatting: %w", err)
+		}
+		emit(Progress{Phase: PhaseFormatting, Percent: 100,
+			Message: fmt.Sprintf("root formatted; existing EFI partition %s left intact", parts.BootDev)})
+	} else {
+		if err := FormatPartitions(ctx, parts, layout, "ROOT"); err != nil {
+			return fmt.Errorf("formatting: %w", err)
+		}
+		emit(Progress{Phase: PhaseFormatting, Percent: 100, Message: "filesystems ready"})
 	}
-	emit(Progress{Phase: PhaseFormatting, Percent: 100, Message: "filesystems ready"})
 
 	// Mount the target rootfs and the boot partition. After this point we
 	// own a stack of mounts that must be unwound on every exit path; we
@@ -137,7 +171,10 @@ func RunInstall(ctx context.Context, cfg Config, progress chan<- Progress) (err 
 		Mode:       cfg.BootloaderMode,
 		TargetRoot: target,
 		BootDev:    parts.BootDev,
-		DiskDev:    cfg.TargetDiskNode,
+		// The whole disk, never the partition: the BIOS path dd's boot code to
+		// the MBR, which only exists on the disk. In partition mode this is the
+		// target's parent rather than the target itself.
+		DiskDev: installDisk,
 	}); err != nil {
 		return fmt.Errorf("bootloader: %w", err)
 	}

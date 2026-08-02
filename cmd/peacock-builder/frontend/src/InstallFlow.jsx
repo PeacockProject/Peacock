@@ -66,6 +66,31 @@ export default function InstallFlow({ onHome, appClass, previewNote = false, api
   const [running, setRunning] = React.useState(false);
   const [idone, setIdone] = React.useState(false);
 
+  // Selectable targets = whole disks (erase) + their existing partitions
+  // (format just that one, leave the rest of the disk alone). ListDisks already
+  // returns each disk's children, so dual-boot needs no new backend data — the
+  // partitions were simply never offered. A partition that is currently mounted
+  // is skipped: it's in use by the running system.
+  const targets = React.useMemo(() => {
+    const out = [];
+    for (const d of disks) {
+      out.push({ ...d, isPartition: false });
+      for (const p of (d.Children || d.children || [])) {
+        const node = p.Node || p.node;
+        if (!node || (p.Mountpoint || p.mountpoint)) continue;
+        const fs = p.FSType || p.fstype || "unformatted";
+        out.push({
+          node,
+          name: `${fs} partition on ${d.name}`,
+          meta: `existing partition · ${fs}`,
+          cap: p.Size || p.size || "",
+          isPartition: true,
+        });
+      }
+    }
+    return out;
+  }, [disks]);
+
   // Real disks, when an api is injected. ListDisks already excludes the live
   // medium itself, so the USB you booted from can't be offered as a target.
   React.useEffect(() => {
@@ -202,17 +227,27 @@ export default function InstallFlow({ onHome, appClass, previewNote = false, api
               {disksErr && <div className="callout" style={{ borderLeftColor: "#C2553B", marginBottom: 14 }}>
                 <div className="ct">Couldn't list disks — {disksErr}</div></div>}
               <div className="rows" style={{ marginBottom: 18 }}>
-                {disks.map(d => (
-                  <div key={d.node} className={"prow" + (disk && disk.node === d.node ? " on" : "")} onClick={() => setDisk(d)}>
+                {targets.map(d => (
+                  <div key={d.node} className={"prow" + (disk && disk.node === d.node ? " on" : "")}
+                    onClick={() => { setDisk(d); setPartMode(d.isPartition ? "partition" : "erase"); }}>
                     <div className="ic"><span className="gi" /></div>
-                    <div><div className="nm">{d.name}</div><div className="mt">{d.node} · {d.meta}</div></div>
+                    <div>
+                      <div className="nm">{d.isPartition ? "↳ " : ""}{d.name}</div>
+                      <div className="mt">{d.node} · {d.meta}</div>
+                    </div>
                     <div className="cap">{d.cap}</div><div className="radio" />
                   </div>
                 ))}
               </div>
-              <Field l="Partitioning"><Seg v={partMode} set={setPartMode} opts={["erase", "manual"]} /></Field>
+              {/* "manual" (create/resize partitions) is not implemented — offering it
+                  would walk the user through the whole wizard only to fail at the
+                  final click. Erasing a whole disk vs. using one existing partition
+                  is implied by WHICH target was picked, so there is nothing to choose
+                  here; we just state what will happen. */}
               {disk && partMode === "erase" && <div className="callout" style={{ borderLeftColor: "#C2553B", marginTop: 14 }}>
-                <div className="ct"><b>Heads up</b> — installing will <b>erase everything</b> on {disk.name} ({disk.node}). This can't be undone.</div></div>}
+                <div className="ct"><b>Heads up</b> — installing will <b>erase everything</b> on {disk.name} ({disk.node}), including any other operating system. This can't be undone.</div></div>}
+              {disk && partMode === "partition" && <div className="callout" style={{ marginTop: 14 }}>
+                <div className="ct">PeacockOS will be installed into <b>{disk.node}</b>, reformatting only that partition. The rest of the disk — and anything else installed on it — is left alone.</div></div>}
             </div>
           </React.Fragment>}
 
@@ -243,7 +278,7 @@ export default function InstallFlow({ onHome, appClass, previewNote = false, api
               <div className="summary">
                 <SRow k="Language" v={lang} /><SRow k="Timezone" v={region.tz} />
                 <SRow k="Keyboard" v={kb.name} /><SRow k="Target disk" v={disk.node + " · " + disk.cap} />
-                <SRow k="Partitioning" v={partMode === "erase" ? "erase all" : "manual"} /><SRow k="Hostname" v={hostname} />
+                <SRow k="Partitioning" v={partMode === "erase" ? "erase the whole disk" : "use this partition only"} /><SRow k="Hostname" v={hostname} />
                 <SRow k="User" v={username || "—"} /><SRow k="Autologin" v={autologin ? "yes" : "no"} />
               </div>
               <div className="callout" style={{ borderLeftColor: "#C2553B", marginTop: 8 }}>

@@ -60,8 +60,17 @@ type UserSpec struct {
 // noted; SourceRoot and BootloaderMode have sensible defaults applied by
 // Validate.
 type Config struct {
-	TargetDiskNode string // e.g. "/dev/sda" or "/dev/mmcblk0"
-	PartMode       string // "erase" | "manual" — only "erase" supported in v0
+	// TargetDiskNode is a whole disk ("/dev/sda") when PartMode is "erase",
+	// and an EXISTING partition ("/dev/sda3") when PartMode is "partition".
+	TargetDiskNode string
+	// PartMode selects how the target is prepared:
+	//   "erase"     — repartition the whole disk (destroys everything on it)
+	//   "partition" — format one existing partition as root and leave the
+	//                 partition table alone, reusing the disk's existing ESP.
+	//                 This is the dual-boot / "install into free space I already
+	//                 carved out" path.
+	//   "manual"    — full create/resize/format UI; not implemented.
+	PartMode string
 
 	User     UserSpec
 	Hostname string
@@ -101,11 +110,25 @@ func (c *Config) Validate() error {
 	case "":
 		c.PartMode = "erase"
 	case "erase":
-		// ok
+		// The node must be a whole disk — repartitioning "/dev/sda3" would
+		// silently blow away the WHOLE disk's table, so reject it loudly.
+		if c.TargetDiskNode != "" && looksLikePartition(c.TargetDiskNode) {
+			errs = append(errs, fmt.Sprintf(
+				"TargetDiskNode %q is a partition; PartMode=erase needs a whole disk (use PartMode=partition to install into it)",
+				c.TargetDiskNode))
+		}
+	case "partition":
+		// The inverse: this mode formats exactly the node it is given, so a
+		// whole disk here would mean "mkfs over the partition table".
+		if c.TargetDiskNode != "" && !looksLikePartition(c.TargetDiskNode) {
+			errs = append(errs, fmt.Sprintf(
+				"TargetDiskNode %q is a whole disk; PartMode=partition needs an existing partition (e.g. /dev/sda3)",
+				c.TargetDiskNode))
+		}
 	case "manual":
-		errs = append(errs, "PartMode=manual is not supported in v0")
+		errs = append(errs, "PartMode=manual is not supported yet")
 	default:
-		errs = append(errs, fmt.Sprintf("PartMode %q is not valid (want erase|manual)", c.PartMode))
+		errs = append(errs, fmt.Sprintf("PartMode %q is not valid (want erase|partition)", c.PartMode))
 	}
 
 	if c.User.Username == "" {

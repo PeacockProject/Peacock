@@ -53,3 +53,21 @@ func FormatPartitions(ctx context.Context, paths PartitionPaths, layout Layout, 
 	}
 	return nil
 }
+
+// FormatRootOnly writes just the root filesystem, leaving the boot/EFI
+// partition untouched. Used by PartMode="partition", where the ESP already
+// exists and is SHARED with the OS being installed alongside — formatting it
+// would wipe that OS's bootloader.
+func FormatRootOnly(ctx context.Context, rootDev, rootLabel string) error {
+	if !strings.HasPrefix(rootDev, "/dev/") {
+		return fmt.Errorf("installer: FormatRootOnly: RootDev %q must be /dev/ path", rootDev)
+	}
+	if rootLabel == "" {
+		rootLabel = "ROOT"
+	}
+	if err := runTagged(ctx, PhaseFormatting,
+		"mkfs.ext4", "-F", "-L", rootLabel, rootDev); err != nil {
+		return fmt.Errorf("mkfs.ext4 %s: %w", rootDev, err)
+	}
+	return nil
+}
