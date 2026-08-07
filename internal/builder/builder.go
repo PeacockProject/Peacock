@@ -211,14 +211,51 @@ func (b *Builder) BuildPackage(pkg *manifest.Package, targetArch string) (string
 
 	runner.Logf("Building package %s %s for %s in %s...\n", pkg.Package.Name, pkg.Package.Version, targetArch, buildDir)
 
-	// 1. Extract Source
-	// Using external tar for simplicity and robustness in diverse environments
-	// Check if tarball exists (it should from Download)
-	cmd := exec.Command("tar", "-xf", tarball, "-C", buildDir, "--strip-components=1")
-	cmd.Stdout = runner.LogWriter()
-	cmd.Stderr = runner.LogWriter()
-	if err := runner.RunCmd(cmd); err != nil {
-		return "", fmt.Errorf("failed to extract source: %w", err)
+	// 1. Extract Source — but only when this build dir does not already hold
+	// exactly this tarball's contents.
+	//
+	// Re-extracting looks free because tar restores the archive's mtimes, so a
+	// stale-looking tree isn't obviously stale. It isn't free: it rewrites every
+	// file in the tree, which for a kernel (254 MB, ~80k files) defeats the
+	// incremental rebuild entirely — every `--rebuild` paid a full ~22 min
+	// compile even when only one Kconfig symbol had changed.
+	//
+	// A stamp file records which source the tree came from. Same source ->
+	// reuse the tree (and its .o files); different source, or no stamp, ->
+	// extract as before. Set PEACOCK_FORCE_EXTRACT=1 to force a clean unpack.
+	srcID := pkg.Build.Checksum
+	if srcID == "" {
+		// No declared checksum (e.g. a file:// or moving-branch source): fall
+		// back to identity by size + mtime, which is enough to notice a
+		// re-download.
+		if fi, statErr := os.Stat(tarball); statErr == nil {
+			srcID = fmt.Sprintf("%s:%d:%d", filepath.Base(tarball), fi.Size(), fi.ModTime().UnixNano())
+		}
+	}
+	stampPath := filepath.Join(buildDir, ".peacock-src.stamp")
+	extracted, _ := os.ReadFile(stampPath)
+	reuse := srcID != "" &&
+		strings.TrimSpace(string(extracted)) == srcID &&
+		os.Getenv("PEACOCK_FORCE_EXTRACT") != "1"
+
+	if reuse {
+		runner.Logf("Source tree already unpacked from this tarball; reusing %s\n", buildDir)
+	} else {
+		// Using external tar for simplicity and robustness in diverse environments
+		// Check if tarball exists (it should from Download)
+		cmd := exec.Command("tar", "-xf", tarball, "-C", buildDir, "--strip-components=1")
+		cmd.Stdout = runner.LogWriter()
+		cmd.Stderr = runner.LogWriter()
+		if err := runner.RunCmd(cmd); err != nil {
+			return "", fmt.Errorf("failed to extract source: %w", err)
+		}
+		// Written only after a successful unpack, so an interrupted extraction
+		// is never mistaken for a complete tree on the next run.
+		if srcID != "" {
+			if err := os.WriteFile(stampPath, []byte(srcID), 0644); err != nil {
+				runner.Logf("warning: could not write source stamp: %v\n", err)
+			}
+		}
 	}
 
 	// 2. Execute Build Script from Manifest
