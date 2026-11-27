@@ -22,14 +22,15 @@ import (
 type FlashSet struct {
 	Device     string // device codename
 	PRPKernel  string // kernel port that yields a PRP kernel — built before Recovery
-	Bootloader string // minkernel-<dev> | lk2nd-<dev> | ""
+	Bootloader string // minkernel-<dev> | lk2nd-<soc> | ""
 	Recovery   string // prp-<dev> | ""
 }
 
 // kernelHasPRPVariant reports whether the main kernel port for the device
 // builds a PRP-trimmed second kernel (it sets [build].prp_kernel_config).
-// Such a port stages a zImage-prp alongside the full zImage, so the
-// recovery reuses it instead of a separate linux-<dev>-prp port.
+// Such a port stages the PRP kernel under stage-prp/boot/zImage alongside the
+// full zImage, so the recovery reuses it instead of a separate linux-<dev>-prp
+// port.
 func kernelHasPRPVariant(root, kernelPort string) bool {
 	p := filepath.Join(root, "device", kernelPort, "package.toml")
 	pkg, err := manifest.LoadPackage(p)
@@ -49,6 +50,16 @@ func portExists(root, name string) bool {
 	return err == nil
 }
 
+// deviceSoc returns the device's [device].soc value, or "" when the
+// manifest is absent or does not declare one.
+func deviceSoc(root, device string) string {
+	dev, err := manifest.LoadDevice(filepath.Join(root, "device", device, "device.toml"))
+	if err != nil {
+		return ""
+	}
+	return dev.Device.SoC
+}
+
 // ResolveFlashSet inspects peacock-ports for the device's bootloader,
 // recovery, and PRP-kernel ports. It is read-only and never clones; call
 // Ensure() first if the tree might be absent. found is false when the
@@ -61,18 +72,26 @@ func ResolveFlashSet(device string) (set FlashSet, found bool) {
 	set.Device = device
 
 	// PRP kernel: the main kernel port builds a PRP-trimmed variant in the
-	// same source tree (it declares prp_kernel_config) and stages it as
-	// zImage-prp. No separate linux-<dev>-prp port — that pattern is gone.
+	// same source tree (it declares prp_kernel_config) and stages it under
+	// stage-prp/boot/zImage. Separate linux-<dev>-prp ports are not part of
+	// this set; PRP configs name them directly via KERNEL_PACKAGE.
 	if name := "linux-" + device; kernelHasPRPVariant(root, name) {
 		set.PRPKernel = name
 	}
 
-	// Bootloader: MTK devices use minkernel, qcom use lk2nd. Prefer
-	// minkernel when both somehow exist (MTK is the in-tree default).
-	if name := "minkernel-" + device; portExists(root, name) {
-		set.Bootloader = name
-	} else if name := "lk2nd-" + device; portExists(root, name) {
-		set.Bootloader = name
+	// Bootloader: MTK devices use a per-device minkernel port. Qualcomm
+	// lk2nd ports are SoC-wide (one image auto-detects every device on the
+	// SoC), so resolve lk2nd-<soc> from device.toml first. Keep the
+	// per-device lk2nd-<device> form as a fallback for one-off ports.
+	// Prefer minkernel when both somehow exist (MTK is the in-tree default).
+	soc := deviceSoc(root, device)
+	switch {
+	case portExists(root, "minkernel-"+device):
+		set.Bootloader = "minkernel-" + device
+	case soc != "" && portExists(root, "lk2nd-"+soc):
+		set.Bootloader = "lk2nd-" + soc
+	case portExists(root, "lk2nd-"+device):
+		set.Bootloader = "lk2nd-" + device
 	}
 
 	// Recovery (PRP) image.
