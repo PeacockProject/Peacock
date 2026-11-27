@@ -165,7 +165,7 @@ Inputs:
 - `caps` — the port's `capabilities`.
 - `targetArch` — the port's `target_arch` (may be empty for host-native tools).
 - `triple` — the port's `triple` override, else "".
-- `flavor` — active base distro (arch|debian|alpine).
+- `flavor` — active flavor (arch|debian|alpine).
 - `mode` — `cross` or `native`, already resolved upstream from
   `use_qemu` + (host vs target) in `resolveBuildOptions`.
 

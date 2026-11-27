@@ -1,62 +1,96 @@
 # Peacock
 
-The Peacock CLI: a Go tool that turns a `peacock-ports/` tree into a bootable
-mobile-device image. It bootstraps a base-distro chroot (Arch / Debian /
-Alpine), builds each port inside that chroot, assembles an initramfs via
-`peacock-mkinitfs`, stages a rootfs, and emits the per-device boot artifacts
-(boot.img, mk chainloader, lk2nd image) ready to flash with `fastboot`.
+The Peacock CLI: a Go tool that builds PeacockOS from a `peacock-ports/` tree.
 
-This is the build front-end for the wider Peacock meta-distro project. It is
-not the on-device package manager (that's [feather](../feather/) — `ftr`); it
-is not the initramfs builder (that's [peacock-mkinitfs](../peacock-mkinitfs/));
-it is not the package source (that's [peacock-ports](../peacock-ports/)).
-Peacock orchestrates all of them.
+PeacockOS is the **base layer**. It owns the root filesystem (`LABEL=ROOT`),
+the kernel, firmware, init (`peacock-init`, PID 1), and the persistent
+`/peacock`, `/apps`, `/compat`, and `/data` trees. A conventional distro (Arch,
+Debian, Alpine, Fedora, Void, Kali, openSUSE, ...) is installed as a *flavor*
+under `/flavors/<flavor>` and entered as a namespaced guest by `peacock-init`.
+The base provides the boot chain and supervision; the flavor provides the
+service manager, desktop, and distro userland.
+
+The CLI builds the base and its boot artifacts: it compiles ports in a distro
+chroot, builds the initramfs via `peacock-mkinitfs`, assembles the base rootfs
+with the active flavor under `/flavors/<flavor>`, and writes a per-device disk
+image plus `boot.img`. The flash-set path (used by the builder GUI) adds the
+bootloader and PRP recovery images (`mk` chainloader, `lk2nd`).
+`peacock build-packages` produces standalone `.feather` packages for the base
+layer, and `peacock bootstrap-flavor` produces the prebuilt distro rootfs used
+for the on-device flavor layer.
+
+This is the build front-end for the wider PeacockOS project. It is not the
+on-device package manager (that's [feather](../feather/) — `ftr`); it is not
+the initramfs builder (that's [peacock-mkinitfs](../peacock-mkinitfs/)); it is
+not the package source (that's [peacock-ports](../peacock-ports/)). Peacock
+orchestrates all of them.
+
+The repo also ships two Wails front-ends: `cmd/peacock-builder` (desktop
+build/flash GUI over `internal/pipeline`) and `cmd/peacock-installer` (the
+live-ISO install-to-disk GUI over `internal/installer`).
 
 ## How it fits in
 
 ```
-  peacock-ports/         source manifests + flavor alias tables
+  peacock-ports/         manifests: base/, device/, compat/, flavors/, blueprints/
         │
         ▼
-  Peacock (this repo)    chroot bootstrap → port builds → rootfs → boot.img
-        │       │
-        │       └──► peacock-mkinitfs      builds /init + cpio.gz
-        │       └──► MinKernel / lk2nd     device-side bootloader staging
+  Peacock (this repo)    build-packages → .feather archives
+        │                bootstrap-flavor → flavor-<name>-base rootfs
+        │                build → base rootfs + /flavors/<flavor> + disk image
+        ├──► peacock-mkinitfs      builds /init + cpio.gz (hands off to peacock-init)
+        ├──► MinKernel / lk2nd     device-side bootloader staging
         ▼
-   boot.img + rootfs ────────────► fastboot stage / flash → device
+   boot.img + <device>.img ─────► fastboot stage / flash → device
                                                               │
                                                               ▼
-                                                          feather (ftr)
-                                                          manages /peacock,
-                                                          /apps, /compat,
-                                                          /data on-device
+                                                          peacock-init (PID 1)
+                                                          mounts base trees,
+                                                          enters /flavors/<active>
+                                                              │
+                                                              ▼
+                                                          flavor's own init,
+                                                          service manager, desktop
+
+  PRP (on-device installer) ──► ftr install peacock-base + device-<name> at /
+                                flavor install blueprint → /flavors/<name>
 ```
 
 Sibling repos under `PeacockProject/`:
 
 - **[peacock-ports](../peacock-ports/)** — `package.toml` manifests for every
-  base port, device port, and compat shim. See `peacock-ports/SCHEMA.md`.
+  base-layer package, device port, compat shim, and flavor marker, plus the
+  per-flavor install/OOBE blueprints. See `peacock-ports/SCHEMA.md`.
 - **[peacock-mkinitfs](../peacock-mkinitfs/)** — standalone CLI that builds the
-  initramfs `cpio.gz`. Invoked by `peacock build` via `exec.Command`.
+  initramfs `cpio.gz`. Invoked by `peacock build` via `exec.Command`. It is
+  build-time only: at boot `/init.sh` mounts the base root and `switch_root`s
+  to `/sbin/init`, i.e. `peacock-init`. It does not launch the flavor itself.
 - **[feather](../feather/)** — `ftr`, the on-device package manager for the
-  Peacock platform layer (`/peacock`), user apps (`/apps`), compat shims
-  (`/compat`), and per-app state (`/data`).
+  Peacock base layer (`layout = "system"` at `/`), the platform layer
+  (`/peacock`), user apps (`/apps`), compat shims (`/compat`), and per-app
+  state (`/data`). Flavors use their own distro package manager.
 - **MinKernel** — MTK chainloader (`mk`) that stages the real kernel from a
   recovery boot.img. Built via `peacock-ports/device/minkernel-<device>/`.
 - **lk2nd_peacock** — Qualcomm secondary bootloader fork. Built via
-  `peacock-ports/device/lk2nd-<device>/`.
+  `peacock-ports/device/lk2nd-<soc>/`; one image auto-detects the devices on
+  that SoC.
 - **PRP** — Peacock Recovery Partition. A minimal recovery rootfs used to
-  stage kernels, debug failed boots, and read `ramoops`.
+  stage kernels, debug failed boots, and read `ramoops`. It also carries the
+  on-device installer (`prp-install`), which installs `peacock-base` +
+  `device-<name>` at `/` with ftr, then runs the selected flavor's signed
+  `install.toml` blueprint to lay its rootfs down under `/flavors/<name>`.
 
-The meta-distro architecture (`/peacock`, `/apps`, `/compat`, `/data` as
-overlay namespaces on top of a base distro at `/usr`) is summarized in
-`peacock-ports/SCHEMA.md` and tracked in `BACKLOG.md`.
+The base/flavor model and install layouts are documented in
+`peacock-ports/SCHEMA.md`; the on-device install and first-boot OOBE stages are
+documented in `peacock-ports/blueprints/SCHEMA.md`. `BACKLOG.md` tracks the
+remaining migration work.
 
 ## Quick start
 
-Host prerequisites (Arch host today; Debian and Alpine are in flight):
+Host prerequisites (Arch is the primary host; Debian and Alpine build paths
+exist but are newer):
 
-- Go 1.22+
+- Go 1.25+ (see `go.mod`)
 - `pacman`, `pacstrap`, `arch-install-scripts`
 - `mkbootimg`, `cpio`, `mtools`, `dosfstools`, `e2fsprogs`
 - `qemu-user-static-binfmt` for cross-arch ports
@@ -64,8 +98,8 @@ Host prerequisites (Arch host today; Debian and Alpine are in flight):
   tech-debt in `BACKLOG.md`)
 - `fastboot` on the host for staging / flashing
 
-A `peacock doctor` subcommand to sweep these prereqs is in flight — until it
-lands, see the host checks scattered through `internal/host/`.
+`peacock doctor` audits the host for these prerequisites and exits non-zero
+when a required tool is missing or broken:
 
 ```sh
 git clone --recurse-submodules \
@@ -73,46 +107,63 @@ git clone --recurse-submodules \
 cd Peacock
 go build -o peacock ./cmd/peacock
 
-# Build for a device that already has a port in peacock-ports/device/.
+./peacock doctor                  # read-only host audit
+./peacock init                    # choose the work directory
 ./peacock build --device oppo-a16 --init openrc
 
-# Or just rebuild one port end-to-end and stop.
+# Or rebuild one port end-to-end and stop.
 ./peacock build-packages --device oppo-a16 -p linux-oppo-a16
+
+# Bootstrap a distro flavor rootfs for the on-device flavor layer.
+./peacock bootstrap-flavor --flavor arch --arch aarch64 --out /tmp/arch-rootfs
 ```
 
-Outputs land in `out/`. For oppo-a16 you get `boot.img`,
-`mk-oppo-a16-boot.img`, and a rootfs tarball; flash the mk image to your
-recovery slot, fastboot-stage the kernel boot.img, and you're up.
+Build outputs land in the work directory selected by `peacock init` (default
+`~/.local/var/peacock`). `peacock build` writes the disk image to
+`<workdir>/<device>.img`, plus `<workdir>/boot.img` when the device profile
+requests an Android boot image. `build-packages` writes `.feather` archives to
+`<workdir>/packages/<arch>/`. The bootloader and PRP recovery images are built
+by the flash-set path used by the builder GUI.
 
-For non-Arch hosts: `peacock build --flavor debian --device oppo-a16` uses
-`debootstrap` instead of `pacstrap`; `--flavor alpine` uses `apk`. These
-paths are real but newer than the Arch path; expect rougher edges.
+`peacock-ports/tools/pack-flavor-base.sh` wraps `bootstrap-flavor` into a
+`flavor-<name>-base` feather for ftr/assemble flows. The on-device installer
+uses the flavor's `install.toml` blueprint instead: it fetches the mirrored
+rootfs tarball, verifies its digest, and extracts it under `/flavors/<name>`.
+
+For non-Arch build flavors: `peacock build --flavor debian --device oppo-a16`
+uses `debootstrap`; `--flavor alpine` uses `apk`. These paths are real but
+newer than the Arch path; expect rougher edges.
 
 ## Project layout
 
 ```
 Peacock/
-├── cmd/peacock/        CLI entrypoints: build, build-packages, chroot, flavor, init
+├── cmd/
+│   ├── peacock/           CLI: build, build-packages, bootstrap-flavor, chroot,
+│   │                      doctor, init
+│   ├── peacock-builder/   Wails desktop builder/flash GUI
+│   └── peacock-installer/ Wails live-ISO install-to-disk GUI
 ├── internal/
-│   ├── builder/        chroot orchestration, port builds, image assembly
-│   ├── chroot/         low-level chroot lifecycle (mount, bind, unwind)
-│   ├── config/         viper-backed config + flavor keys
-│   ├── feather/        wrapper around `ftr` (phase 4+; stub today)
-│   ├── host/           host-prereq checks
-│   ├── image/          boot.img + rootfs assembly
-│   ├── manifest/       package.toml parser + ResolvedLayout / ResolvedPrefix
-│   ├── pacman/         Arch flavor: pacstrap + pacman in chroot
-│   ├── apt/            Debian flavor: debootstrap + apt in chroot
-│   ├── apk/            Alpine flavor: apk-tools in chroot
-│   ├── runner/         exec helpers + sudo wrappers
-│   └── userland/       rootfs population, init system wiring
-├── mk/                 vendored MinKernel artifacts (legacy; being replaced
-│                       by peacock-ports/device/minkernel-<device>)
-├── peacock-ports → ../peacock-ports/ (submodule / sibling clone symlink)
-├── tools/              qemu helpers for rootfs smoke tests
-├── assets/             baked-in images (conspiracy.png)
-├── task.md             per-device porting checklist
-└── BACKLOG.md          cross-repo improvement backlog
+│   ├── builder/           chroot orchestration, port builds, image assembly
+│   ├── pipeline/          build pipeline: setup → packages → initramfs →
+│   │                      rootfs (base + flavor) → image
+│   ├── installer/         live-ISO install-to-disk pipeline
+│   ├── manifest/          package.toml parser + ResolvedLayout / ResolvedPrefix
+│   ├── ports/             peacock-ports discovery, auto-clone, flash-set
+│   ├── toolchain/         cross-toolchain resolution via toolchains.toml
+│   ├── pacman/ apt/ apk/  per-flavor distro bootstrap + package helpers
+│   ├── feather/           wrapper around `ftr`
+│   ├── host/              host-prereq probes + host chroots
+│   ├── image/             boot.img + disk-image assembly
+│   ├── chroot/ runner/    low-level mount/exec helpers
+│   ├── userland/          rootfs config (desktop, init system, users)
+│   └── guidto/            JSON DTOs shared by the two GUIs
+├── pkg/buildconfig/       pipeline config shared by the CLI and GUIs
+├── peacock-ports/         git submodule; auto-cloned by ports.Ensure when absent
+├── tools/                 qemu helpers for rootfs smoke tests
+├── assets/                baked-in images (conspiracy.png)
+├── task.md                per-device porting checklist
+└── BACKLOG.md             cross-repo improvement backlog
 ```
 
 ## Where to go next
@@ -120,12 +171,14 @@ Peacock/
 - **Porting a new device** —
   [`peacock-ports/docs/adding-a-device.md`](../peacock-ports/docs/adding-a-device.md).
 - **Manifest schema reference** — `peacock-ports/SCHEMA.md`.
+- **Install/OOBE blueprint schema** — `peacock-ports/blueprints/SCHEMA.md`.
 - **Per-port porting checklist** — `task.md` (this repo).
 - **Cross-repo improvement backlog** — `BACKLOG.md` (this repo).
 - **On-device package manager design** —
   [`feather/README.md`](../feather/README.md).
 - **Initramfs build pipeline** —
   [`peacock-mkinitfs/README.md`](../peacock-mkinitfs/README.md).
+- **Recovery / on-device installer** — [`PRP/README.md`](../PRP/README.md).
 
 ## License
 
