@@ -207,7 +207,7 @@ Still worth automating regardless of runner choice:
 - [ ] `repo.peacock-project.dev` host: serves the four namespaces — feathers
       `<channel>/<arch>/index.toml`, blueprints `blueprints/<channel>/<flavor>/`,
       flavor rootfs tarballs `flavors/<channel>/<arch>/`, and native L2 repos
-      `native/<flavor>/<arch>/<channel>/`. Cache + CDN strategy TBD.
+      `native/<flavor>/<channel>/<arch>/`. Cache + CDN strategy TBD.
 - [ ] Native L2 repo producers: Arch and Alpine are proven locally
       (`build-native-arch.sh`, `build-native-alpine.sh`; PoC
       `peacock-sddm-theme-peacock-phone`); add Debian/RPM/xbps producers and
