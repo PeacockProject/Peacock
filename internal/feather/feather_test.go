@@ -24,7 +24,7 @@ func TestAvailableFalseWhenBinaryMissing(t *testing.T) {
 }
 
 func TestAvailableTrueWhenBinaryPresent(t *testing.T) {
-	stubLookupBinary(t, "/peacock/bin/ftr", true)
+	stubLookupBinary(t, "/usr/bin/ftr", true)
 	if !Available() {
 		t.Fatalf("Available() = false with stubbed present binary, want true")
 	}
@@ -65,23 +65,15 @@ func TestBuildArgsGolden(t *testing.T) {
 			want: []string{"install", "settings"},
 		},
 		{
-			name: "peacock prefix only",
-			opts: InstallOpts{PeacockPrefix: "/staging/peacock"},
-			sub:  "install",
-			tail: []string{"weston"},
-			want: []string{"install", "--peacock-prefix", "/staging/peacock", "weston"},
-		},
-		{
-			name: "all prefixes set",
+			name: "app/compat/data prefixes set",
 			opts: InstallOpts{
-				PeacockPrefix: "/p", AppsPrefix: "/a",
+				AppsPrefix:   "/a",
 				CompatPrefix: "/c", DataPrefix: "/d",
 			},
 			sub:  "install",
 			tail: []string{"pkg"},
 			want: []string{
 				"install",
-				"--peacock-prefix", "/p",
 				"--apps-prefix", "/a",
 				"--compat-prefix", "/c",
 				"--data-prefix", "/d",
@@ -91,14 +83,12 @@ func TestBuildArgsGolden(t *testing.T) {
 		{
 			name: "extra args interleave before tail",
 			opts: InstallOpts{
-				PeacockPrefix: "/p",
-				ExtraArgs:     []string{"--force", "--no-verify"},
+				ExtraArgs: []string{"--force", "--no-verify"},
 			},
 			sub:  "install",
 			tail: []string{"pkg"},
 			want: []string{
 				"install",
-				"--peacock-prefix", "/p",
 				"--force", "--no-verify",
 				"pkg",
 			},
@@ -141,7 +131,6 @@ func TestBuildArgsGolden(t *testing.T) {
 		{
 			name: "all prefixes + root + allow-unsigned (the pipeline shape)",
 			opts: InstallOpts{
-				PeacockPrefix: "/r/peacock",
 				AppsPrefix:    "/r/apps",
 				CompatPrefix:  "/r/compat",
 				DataPrefix:    "/r/data",
@@ -152,7 +141,6 @@ func TestBuildArgsGolden(t *testing.T) {
 			tail: []string{"pkg.feather"},
 			want: []string{
 				"install",
-				"--peacock-prefix", "/r/peacock",
 				"--apps-prefix", "/r/apps",
 				"--compat-prefix", "/r/compat",
 				"--data-prefix", "/r/data",

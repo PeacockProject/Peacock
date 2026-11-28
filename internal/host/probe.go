@@ -359,7 +359,7 @@ func ftrRunner(_ *Probe) (string, string, Status) {
 		ver := runVersion(p, "--version")
 		return p, ver, StatusOK
 	}
-	const fallback = "/peacock/bin/ftr"
+	const fallback = "/usr/bin/ftr"
 	if _, err := os.Stat(fallback); err == nil {
 		ver := runVersion(fallback, "--version")
 		return fallback, ver, StatusOK
@@ -638,8 +638,8 @@ var probeTable = []Probe{
 	{
 		Group:       GroupFeather,
 		Name:        "ftr",
-		Why:         "feather binary for /peacock + /apps overlay install (phase 4)",
-		InstallHint: "build & install PeacockProject/feather, or `go install ...`. Falls back to /peacock/bin/ftr.",
+		Why:         "feather binary for base + /apps overlay install (phase 4)",
+		InstallHint: "build & install PeacockProject/feather, or `go install ...`. Falls back to /usr/bin/ftr.",
 		run:         ftrRunner,
 		HostOnly:    true,
 	},

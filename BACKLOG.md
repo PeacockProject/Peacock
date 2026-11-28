@@ -257,8 +257,8 @@ Still worth automating regardless of runner choice:
       flow but to USB stick for kiosk recovery.
 - [ ] Per-device flashable .zip recoveries — peacock-ports
       `device/oppo-a16-flashable-zip` style.
-- [ ] OTA story — feather can upgrade /peacock + /apps; what's the upgrade story
-      for the kernel / initramfs themselves? Out-of-band? Via PRP?
+- [ ] OTA story — feather can upgrade base packages + /apps; what's the upgrade
+      story for the kernel / initramfs themselves? Out-of-band? Via PRP?
 
 ### Replace `exec.Command("sudo", ...)` everywhere
 

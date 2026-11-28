@@ -233,9 +233,10 @@ chmod 755 "$ROOT/etc/init.d/run-tmpfs"
 		}
 
 		// Boot-ready signal for the Peacock base supervisor: once the flavor
-		// reaches its default runlevel it touches /peacock/.flavor-ready (a
-		// base-owned path bind-mounted in, so the flavor's own /run tmpfs can't
-		// shadow it). peacock-init watches this to tell "booted OK" from "hung".
+		// reaches its default runlevel it touches /run/peacock/flavor-ready.
+		// /run is bind-mounted in before entry and the flavor's own /run tmpfs
+		// skips the existing mountpoint, so the signal reaches the base.
+		// peacock-init watches this to tell "booted OK" from "hung".
 		_ = execCommand("sudo", "sh", "-c", fmt.Sprintf(`set -e
 ROOT="%s"
 cat > "$ROOT/etc/init.d/peacock-flavor-ready" <<'EOF'
@@ -248,7 +249,8 @@ depend() {
 }
 
 start() {
-	: > /peacock/.flavor-ready 2>/dev/null || true
+	mkdir -p /run/peacock
+	: > /run/peacock/flavor-ready 2>/dev/null || true
 }
 EOF
 chmod 755 "$ROOT/etc/init.d/peacock-flavor-ready"
@@ -451,9 +453,9 @@ fi
 	}
 
 	// Assemble the Peacock BASE at the image root: peacock-init (PID 1) +
-	// busybox, the base-owned /peacock /apps /compat /data trees, and the
-	// active-flavor pointer. The base is what boots; peacock-init enters
-	// /flavors/<flavor> from here.
+	// busybox, the base-owned /apps /compat /data trees, and the
+	// active-flavor pointer under /etc/peacock. The base is what boots;
+	// peacock-init enters /flavors/<flavor> from here.
 	if !emptyRootfs {
 		if err := r.assemblePeacockBase(b, imageChrootRoot, baseRoot, flavor, dev.Device.Architecture, workDir); err != nil {
 			return nil, fmt.Errorf("error assembling peacock base: %w", err)
@@ -475,10 +477,11 @@ fi
 
 // assemblePeacockBase lays the Peacock BASE over the image root: it builds +
 // installs peacock-init (the new /sbin/init / PID 1) and busybox, creates the
-// base-owned /peacock /apps /compat /data trees, and records the active flavor.
-// The base is the new LABEL=ROOT; at boot peacock-init enters /flavors/<flavor>.
+// base-owned /apps /compat /data trees, and records the active flavor under
+// /etc/peacock. The base is the new LABEL=ROOT; at boot peacock-init enters
+// /flavors/<flavor>.
 func (r *Runner) assemblePeacockBase(b *builder.Builder, imageChrootRoot, baseRoot, flavor, arch, workDir string) error {
-	runner.Logln("Assembling Peacock base (peacock-init + busybox + /peacock)...")
+	runner.Logln("Assembling Peacock base (peacock-init + busybox)...")
 
 	// Ensure peacock-init is built so its .feather lands in the store (busybox
 	// is already built for the initramfs). We only need the side effect.
@@ -499,8 +502,8 @@ func (r *Runner) assemblePeacockBase(b *builder.Builder, imageChrootRoot, baseRo
 	script := fmt.Sprintf(`set -e
 ROOT=%q
 FLAVOR=%q
-mkdir -p "$ROOT/peacock/etc" "$ROOT/apps" "$ROOT/compat" "$ROOT/data" "$ROOT/proc" "$ROOT/sys" "$ROOT/dev" "$ROOT/run" "$ROOT/bin" "$ROOT/sbin"
-printf '%%s\n' "$FLAVOR" > "$ROOT/peacock/etc/active-flavor"
+mkdir -p "$ROOT/etc/peacock" "$ROOT/var/lib/peacock" "$ROOT/var/log/peacock" "$ROOT/apps" "$ROOT/compat" "$ROOT/data" "$ROOT/proc" "$ROOT/sys" "$ROOT/dev" "$ROOT/run" "$ROOT/bin" "$ROOT/sbin"
+printf '%%s\n' "$FLAVOR" > "$ROOT/etc/peacock/active-flavor"
 if [ -e "$ROOT/usr/bin/busybox" ] && [ ! -e "$ROOT/bin/sh" ]; then
 	ln -sf /usr/bin/busybox "$ROOT/bin/sh"
 fi

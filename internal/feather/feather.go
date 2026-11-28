@@ -1,6 +1,6 @@
 // Package feather is a phase-3 stub wrapper around the `ftr` binary
 // produced by PeacockProject/feather. In phase 3 we only resolve the
-// binary on PATH (with a fallback to /peacock/bin/ftr) and shell out;
+// binary on PATH (with a fallback to /usr/bin/ftr) and shell out;
 // phase 4 will land the real overlay-install logic. Callers should
 // treat "ftr binary not found" as a soft signal that feather isn't on
 // this host yet and skip the step rather than fail the build.
@@ -16,16 +16,13 @@ import (
 )
 
 // fallbackFtrPath is where the feather port installs the ftr binary
-// when it's not on PATH. Matches FTR_PEACOCK_PREFIX in feather's
-// common.h.
-const fallbackFtrPath = "/peacock/bin/ftr"
+// when it's not on PATH.
+const fallbackFtrPath = "/usr/bin/ftr"
 
 // InstallOpts carries the staging-chroot path overrides that let the
 // build pipeline drive ftr against nested prefixes instead of the host
 // root.
 type InstallOpts struct {
-	// PeacockPrefix overrides /peacock when set.
-	PeacockPrefix string
 	// AppsPrefix overrides /apps when set.
 	AppsPrefix string
 	// CompatPrefix overrides /compat when set.
@@ -53,12 +50,12 @@ type InstallOpts struct {
 
 // lookupBinary is the exec.LookPath / os.Stat shim resolveBinary
 // delegates to. It's a function var so feather_test.go can swap in
-// stubs without touching $PATH or /peacock/bin on the host. Tests
+// stubs without touching $PATH or /usr/bin/ftr on the host. Tests
 // MUST restore the original value via t.Cleanup.
 var lookupBinary = defaultLookupBinary
 
 // defaultLookupBinary is the production behavior: PATH first, fallback
-// to /peacock/bin/ftr.
+// to /usr/bin/ftr.
 func defaultLookupBinary() (string, bool) {
 	if p, err := exec.LookPath("ftr"); err == nil {
 		return p, true
@@ -70,7 +67,7 @@ func defaultLookupBinary() (string, bool) {
 }
 
 // resolveBinary looks up ftr on PATH first, then falls back to
-// /peacock/bin/ftr. Returns ("", error) when neither is present so
+// /usr/bin/ftr. Returns ("", error) when neither is present so
 // callers can decide whether to skip the step or fail loudly.
 func resolveBinary() (string, error) {
 	if p, ok := lookupBinary(); ok {
@@ -83,9 +80,6 @@ func resolveBinary() (string, error) {
 // subcommand args.
 func buildArgs(opts InstallOpts, sub string, tail ...string) []string {
 	args := []string{sub}
-	if opts.PeacockPrefix != "" {
-		args = append(args, "--peacock-prefix", opts.PeacockPrefix)
-	}
 	if opts.AppsPrefix != "" {
 		args = append(args, "--apps-prefix", opts.AppsPrefix)
 	}

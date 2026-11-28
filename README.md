@@ -3,8 +3,9 @@
 The Peacock CLI: a Go tool that builds PeacockOS from a `peacock-ports/` tree.
 
 PeacockOS is the **base layer**. It owns the root filesystem (`LABEL=ROOT`),
-the kernel, firmware, init (`peacock-init`, PID 1), and the persistent
-`/peacock`, `/apps`, `/compat`, and `/data` trees. A conventional distro (Arch,
+the kernel, firmware, init (`peacock-init`, PID 1), the persistent `/apps`,
+`/compat`, and `/data` trees, and base configuration under `/etc/peacock`.
+A conventional distro (Arch,
 Debian, Alpine, Fedora, Void, Kali, openSUSE, ...) is installed as a *flavor*
 under `/flavors/<flavor>` and entered as a namespaced guest by `peacock-init`.
 The base provides the boot chain and supervision; the flavor provides the
@@ -66,9 +67,9 @@ Sibling repos under `PeacockProject/`:
   build-time only: at boot `/init.sh` mounts the base root and `switch_root`s
   to `/sbin/init`, i.e. `peacock-init`. It does not launch the flavor itself.
 - **[feather](../feather/)** — `ftr`, the on-device package manager for the
-  Peacock base layer (`layout = "system"` at `/`), the platform layer
-  (`/peacock`), user apps (`/apps`), compat shims (`/compat`), and per-app
-  state (`/data`). Flavors use their own distro package manager.
+  Peacock base layer (`layout = "system"` at `/`), user apps (`/apps`),
+  compat shims (`/compat`), and per-app state (`/data`). Flavors use their
+  own distro package manager.
 - **MinKernel** — MTK chainloader (`mk`) that stages the real kernel from a
   recovery boot.img. Built via `peacock-ports/device/minkernel-<device>/`.
 - **lk2nd_peacock** — Qualcomm secondary bootloader fork. Built via

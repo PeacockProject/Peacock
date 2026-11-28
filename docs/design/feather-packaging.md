@@ -20,16 +20,17 @@ build-dep `findPaths` staging, kernel artifact extraction) into one:
 
 - **`.feather` archive** = a `tar.gz` containing:
   - `manifest.toml` at the root — `[package].name`, `[package].version`,
-    `[install].layout` (peacock | app | compat | **system**), optional
+    `[install].layout` (**system** | app | compat | meta), optional
     `[provides]` / `[conflicts]` capability tables, optional `runtime`.
   - `files/` — the payload tree, copied into `<prefix>/`.
   - `hooks/` (optional) — `pre-install.sh` / `post-install.sh`.
 - **`ftr install`** takes a local `.feather` path or a bare name resolved
   against synced repos; extracts, parses manifest, runs hooks, copies
   `files/` into the layout's prefix, records into its DB.
-- **Prefix per layout**: peacock → `/peacock`, app → `/apps/<name>`,
-  compat → `/compat/<runtime>`. Overridable via `--peacock-prefix` etc.
-  and `FEATHER_PREFIX`.
+- **Prefix per layout**: system → `/usr` (or `<root>/usr` with `--root`),
+  app → `/apps/<name>`, compat → `/compat/<runtime>`. Overridable via
+  `--apps-prefix` / `--compat-prefix` and `FEATHER_PREFIX`. The old
+  `peacock` layout (`/peacock`) was retired.
 - **Repo**: each repo has an `index.toml`; transports are `file://`
   (copy) and `http(s)://` (curl). `ftr sync` refreshes indexes.
 - **Signing**: `ftr-sign` + `verify.c`; `--allow-unsigned` for local
@@ -49,9 +50,10 @@ This must be closed first. Options:
   so the build can install a package into a build chroot rather than the
   host. *Recommended* — it's the missing case, ~one switch arm + a root
   option, and it's needed regardless.
-- B. Re-home build/runtime packages to `peacock` layout (`/peacock`).
+- B. Re-home build/runtime packages to a dedicated overlay layout.
   Avoids the feather change but rewrites every port's layout and the
-  on-disk FS contract; bigger blast radius.
+  on-disk FS contract; bigger blast radius. (The old `/peacock` layout
+  has since been retired in favor of `system` at the final path.)
 
 Recommendation: **A**. Small, contained feather change; unblocks
 everything below.
@@ -75,8 +77,8 @@ store we just built), instead of `.pkg.tar.gz`:
 
 Replace the three hand-rolled paths with `ftr install`:
 
-- **Build-deps** (`build_dep_packages`): instead of `tar -xzf` into
-  `/peacock` + `findPaths` + PATH/LD wiring, run
+- **Build-deps** (`build_dep_packages`): instead of `tar -xzf` into a
+  prefix + `findPaths` + PATH/LD wiring, run
   `ftr install <pkg>.feather --root <build-chroot>` (or `ftr install
   <name>` against the local `packages/<arch>/` repo). The toolchain/tool
   lands at its real prefix in the chroot; PATH picks it up normally.

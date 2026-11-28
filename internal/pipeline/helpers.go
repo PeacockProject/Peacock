@@ -722,9 +722,10 @@ func prepareBuildDepPackages(b *builder.Builder, pkg *manifest.Package, consumin
 		}
 
 		// Install the dep package into the build chroot via feather, at its
-		// layout prefix (system -> /usr, peacock -> /peacock). The DB is
-		// sandboxed under the chroot via FTR_DB_ROOT. The build then finds
-		// the dep's tools on the standard PATH.
+		// layout prefix (system -> /usr, app -> /apps/<name>, compat ->
+		// /compat/<runtime>). The DB is sandboxed under the chroot via
+		// FTR_DB_ROOT. The build then finds the dep's tools on the standard
+		// PATH.
 		ftr, err := builder.FtrBinary()
 		if err != nil {
 			return preparedBuildDeps{}, err
@@ -737,7 +738,7 @@ func prepareBuildDepPackages(b *builder.Builder, pkg *manifest.Package, consumin
 
 		// Wire the dep's install prefix onto the build env search paths so
 		// its bin/lib/include are found (a no-op for /usr, already standard;
-		// needed for /peacock-layout deps).
+		// needed for app/compat-layout deps).
 		prefix := depManifest.ResolvedPrefix()
 		extra.Bin = appendUnique(extra.Bin, filepath.Join(prefix, "bin"), filepath.Join(prefix, "sbin"))
 		extra.Inc = appendUnique(extra.Inc, filepath.Join(prefix, "include"))

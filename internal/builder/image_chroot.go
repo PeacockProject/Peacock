@@ -412,14 +412,13 @@ func (b *Builder) InstallPackagesToRootfs(imageChrootRoot, rootfsPath string, pa
 			return err
 		}
 		// Drive ftr with every layout prefix pointed into this rootfs, so a
-		// feather installs at its DECLARED layout — system -> /, peacock ->
-		// /peacock, app -> /apps/<name>, compat -> /compat/<runtime> (the
-		// base-owned trees) — not the host's defaults. Previously only --root
-		// was passed, which silently sent any non-system feather to the host.
+		// feather installs at its DECLARED layout — system -> /, app ->
+		// /apps/<name>, compat -> /compat/<runtime> (the base-owned trees) —
+		// not the host's defaults. Previously only --root was passed, which
+		// silently sent any non-system feather to the host.
 		opts := feather.InstallOpts{
 			FtrBin:        ftr,
 			Root:          rootfsPath,
-			PeacockPrefix: filepath.Join(rootfsPath, "peacock"),
 			AppsPrefix:    filepath.Join(rootfsPath, "apps"),
 			CompatPrefix:  filepath.Join(rootfsPath, "compat"),
 			DataPrefix:    filepath.Join(rootfsPath, "data"),

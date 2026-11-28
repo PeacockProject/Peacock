@@ -1,7 +1,9 @@
 package manifest
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -17,7 +19,6 @@ func TestResolvedLayout(t *testing.T) {
 		layout string
 		want   string
 	}{
-		{"explicit peacock", "peacock", "peacock"},
 		{"explicit app", "app", "app"},
 		{"explicit compat", "compat", "compat"},
 		{"explicit system", "system", "system"},
@@ -52,7 +53,6 @@ func TestResolvedLayoutNilReceiver(t *testing.T) {
 // override path and the layout-default path. Per the meta-distro plan:
 //
 //	system  -> /usr
-//	peacock -> /peacock
 //	app     -> /apps/<name>
 //	compat  -> /compat/<runtime>
 func TestResolvedPrefix(t *testing.T) {
@@ -73,13 +73,11 @@ func TestResolvedPrefix(t *testing.T) {
 		// Default-prefix paths.
 		{"system layout default prefix", pkg{layout: "system", name: "x"}, "/usr"},
 		{"empty layout default prefix", pkg{name: "x"}, "/usr"},
-		{"peacock layout default prefix", pkg{layout: "peacock", name: "x"}, "/peacock"},
 		{"app layout default prefix uses name", pkg{layout: "app", name: "settings"}, "/apps/settings"},
 		{"compat layout with runtime", pkg{layout: "compat", name: "x", runtime: "glibc"}, "/compat/glibc"},
 		{"compat layout without runtime falls back to unknown", pkg{layout: "compat", name: "x"}, "/compat/unknown"},
 		// Explicit-prefix paths — every layout should honor the override.
 		{"system layout explicit prefix", pkg{layout: "system", name: "x", prefix: "/opt"}, "/opt"},
-		{"peacock layout explicit prefix", pkg{layout: "peacock", name: "x", prefix: "/peacock-alt"}, "/peacock-alt"},
 		{"app layout explicit prefix", pkg{layout: "app", name: "x", prefix: "/apps/custom"}, "/apps/custom"},
 		{"compat layout explicit prefix", pkg{layout: "compat", name: "x", prefix: "/compat/musl"}, "/compat/musl"},
 		{"empty layout explicit prefix", pkg{name: "x", prefix: "/srv"}, "/srv"},
@@ -173,11 +171,6 @@ func TestLoadPackageGoldenFixtures(t *testing.T) {
 			wantPrefix: "/usr",
 		},
 		{
-			file:       "layout_peacock.toml",
-			wantLayout: "peacock",
-			wantPrefix: "/peacock",
-		},
-		{
 			file:        "layout_app_compat_runtime.toml",
 			wantLayout:  "compat",
 			wantPrefix:  "/compat/glibc",
@@ -213,5 +206,31 @@ func TestLoadPackageGoldenFixtures(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLoadPackageRejectsPeacockLayout guards the retired overlay layout:
+// old manifests must fail loudly instead of silently landing at /usr.
+func TestLoadPackageRejectsPeacockLayout(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "package.toml")
+	body := `[package]
+name = "legacy"
+version = "0.1.0"
+
+[install]
+layout = "peacock"
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadPackage(path)
+	if err == nil {
+		t.Fatal("LoadPackage() accepted layout = \"peacock\", want error")
+	}
+	if !strings.Contains(err.Error(), `layout = "peacock" was removed`) ||
+		!strings.Contains(err.Error(), `use layout = "system"`) {
+		t.Fatalf("error = %q, want a pointer to layout = \"system\"", err)
 	}
 }

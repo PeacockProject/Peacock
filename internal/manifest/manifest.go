@@ -139,9 +139,9 @@ type Package struct {
 	ManifestDir string // Directory containing package.toml, not loaded from TOML
 }
 
-// ResolvedLayout returns the install layout (system | peacock | app |
-// compat). Defaults to "system" so the 51 existing ports that don't yet
-// carry an [install] table behave as before.
+// ResolvedLayout returns the install layout (system | app | compat |
+// meta). Defaults to "system" so ports that don't carry an [install]
+// table behave as before.
 func (p *Package) ResolvedLayout() string {
 	if p == nil {
 		return "system"
@@ -166,8 +166,6 @@ func (p *Package) ResolvedPrefix() string {
 	switch p.ResolvedLayout() {
 	case "system":
 		return "/usr"
-	case "peacock":
-		return "/peacock"
 	case "app":
 		return "/apps/" + p.Package.Name
 	case "compat":
@@ -206,6 +204,13 @@ func LoadPackage(path string) (*Package, error) {
 	var pkg Package
 	if err := toml.Unmarshal(data, &pkg); err != nil {
 		return nil, fmt.Errorf("failed to parse package manifest: %w", err)
+	}
+
+	// layout="peacock" wrote packages under the retired /peacock overlay.
+	// Reject it instead of silently installing at /usr via ResolvedPrefix's
+	// default, so an old manifest fails with a fixable error.
+	if pkg.Install.Layout == "peacock" {
+		return nil, fmt.Errorf("%s: [install].layout = \"peacock\" was removed when the base became the root filesystem; use layout = \"system\" and install at the final path", path)
 	}
 
 	pkg.ManifestDir = filepath.Dir(path)
