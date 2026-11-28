@@ -26,17 +26,17 @@ var (
 // bootstrapFlavorCmd bootstraps a base-distro flavor rootfs (the Arch/Alpine/
 // Debian userland that runs UNDER /flavors/<flavor> as a Peacock guest) into a
 // plain directory, using each distro's native tooling (pacman/apk/debootstrap)
-// via pipeline.BootstrapBaseChroot. This is the producer half of the on-device
-// "flavor layer": pack the resulting tree into a signed flavor-<name>-base
-// feather (see peacock-ports/tools/pack-flavor-base.sh) and publish it to
-// genmirror so prp-install can fetch+verify+extract it on-device — no distro
-// tooling needed on the phone.
+// via pipeline.BootstrapBaseChroot. This is the producer half of the
+// builder/assemble "flavor layer": pack the resulting tree into a signed
+// flavor-<name>-base feather (see peacock-ports/tools/pack-flavor-base.sh) for
+// ftr/assemble flows. PRP does not consume that feather; the on-device installer
+// uses the flavor's signed install.toml blueprint to fetch and extract the rootfs.
 var bootstrapFlavorCmd = &cobra.Command{
 	Use:   "bootstrap-flavor",
-	Short: "Bootstrap a base-distro flavor rootfs into a directory (producer for the on-device flavor layer)",
+	Short: "Bootstrap a base-distro flavor rootfs into a directory (builder/assemble producer)",
 	Long: "Bootstrap the Arch/Alpine/Debian base userland that runs under /flavors/<flavor> into --out, " +
 		"using the distro's native bootstrap (pacman/apk/debootstrap). Pack + sign + publish the result as a " +
-		"flavor-<name>-base feather so prp-install can lay it down on-device.",
+		"flavor-<name>-base feather for ftr/assemble flows; PRP uses the signed install.toml blueprint instead.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
