@@ -4,3 +4,6 @@
 [aliases]
 "base-devel" = "base-devel"
 "gcc" = "gcc"
+
+[native]
+"xorg-xinput" = "xorg-xinput"

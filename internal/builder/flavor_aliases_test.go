@@ -149,3 +149,79 @@ func TestResolveBuildDeps_EmptyFlavorDefaultsToArch(t *testing.T) {
 		t.Fatalf("empty flavor should default to arch identity: got %v want %v", got, in)
 	}
 }
+
+func TestResolveNativeDeps_ArchIdentity(t *testing.T) {
+	setAliasesRoot(t, "testdata/aliases-good")
+	in := []string{"openrc", "xorg-xinput"}
+	got := ResolveNativeDeps(in, "arch")
+	want := []string{"openrc", "xorg-xinput"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("arch native identity: got %v want %v", got, want)
+	}
+	in[0] = "MUTATED"
+	if got[0] == "MUTATED" {
+		t.Fatalf("ResolveNativeDeps did not return a fresh slice (aliased the input)")
+	}
+}
+
+func TestResolveNativeDeps_Rewrite(t *testing.T) {
+	setAliasesRoot(t, "testdata/aliases-good")
+	got := ResolveNativeDeps([]string{"openrc", "xorg-xinput"}, "debian")
+	want := []string{"openrc", "xinput"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("native rewrite: got %v want %v", got, want)
+	}
+}
+
+func TestResolveNativeDeps_MultiTargetExpansion(t *testing.T) {
+	setAliasesRoot(t, "testdata/aliases-good")
+	got := ResolveNativeDeps([]string{"gcc-libs"}, "debian")
+	want := []string{"libgcc", "libstdc++"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("multi-target native dep: got %v want %v", got, want)
+	}
+}
+
+func TestResolveNativeDeps_EmptyValueDrops(t *testing.T) {
+	setAliasesRoot(t, "testdata/aliases-good")
+	got := ResolveNativeDeps([]string{"sysvinit-tools", "openrc"}, "debian")
+	want := []string{"openrc"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("empty native alias should drop: got %v want %v", got, want)
+	}
+}
+
+func TestResolveNativeDeps_UnknownPassesThrough(t *testing.T) {
+	setAliasesRoot(t, "testdata/aliases-good")
+	got := ResolveNativeDeps([]string{"peacock-theme", "xorg-xinput"}, "debian")
+	want := []string{"peacock-theme", "xinput"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unknown native dep should pass through: got %v want %v", got, want)
+	}
+}
+
+func TestResolveNativeDeps_EmptyTableIsIdentity(t *testing.T) {
+	setAliasesRoot(t, "testdata/aliases-good")
+	in := []string{"openrc", "xorg-xinput"}
+	got := ResolveNativeDeps(in, "empty")
+	if !reflect.DeepEqual(got, in) {
+		t.Fatalf("empty native table should be identity: got %v want %v", got, in)
+	}
+}
+
+func TestResolveNativeDeps_EmptyInputIsNoOp(t *testing.T) {
+	setAliasesRoot(t, "testdata/aliases-good")
+	got := ResolveNativeDeps(nil, "debian")
+	if len(got) != 0 {
+		t.Fatalf("empty input should produce empty output, got %v", got)
+	}
+}
+
+func TestResolveNativeDeps_EmptyFlavorDefaultsToArch(t *testing.T) {
+	setAliasesRoot(t, "testdata/aliases-good")
+	in := []string{"xorg-xinput"}
+	got := ResolveNativeDeps(in, "")
+	if !reflect.DeepEqual(got, in) {
+		t.Fatalf("empty flavor should default to arch identity: got %v want %v", got, in)
+	}
+}
