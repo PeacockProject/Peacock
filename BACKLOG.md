@@ -202,9 +202,16 @@ Still worth automating regardless of runner choice:
 - [ ] `PeacockProject/build-farm` repo: CI runners + per-port build matrix
       (port × flavor × arch).
 - [ ] Signing daemon: holds the production minisign key, signs `.feather` archives +
-      `index.toml` per repo channel.
-- [ ] `repo.peacock-project.dev` host: serves `<channel>/<flavor>/<arch>/index.toml`
-      + archives. Cache + CDN strategy TBD.
+      `index.toml` per repo channel. Native L2 repos also need a GPG key for
+      pacman/apt/rpm metadata and package signatures.
+- [ ] `repo.peacock-project.dev` host: serves the four namespaces — feathers
+      `<channel>/<arch>/index.toml`, blueprints `blueprints/<channel>/<flavor>/`,
+      flavor rootfs tarballs `flavors/<channel>/<arch>/`, and native L2 repos
+      `native/<flavor>/<arch>/<channel>/`. Cache + CDN strategy TBD.
+- [ ] Native L2 repo producers: Arch is proven locally
+      (`peacock-ports/tools/build-native-arch.sh`, PoC
+      `peacock-sddm-theme-peacock-phone`); add Alpine/Debian/RPM/xbps
+      producers plus the publish + CI matrix.
 - [ ] Channel definitions: `stable`, `testing`, `unstable`. Per-channel signing
       keys. Promotion workflow.
 - [ ] Replace `FTR_DEFAULT_PUBKEY` placeholder in `feather/src/verify.c` with the
