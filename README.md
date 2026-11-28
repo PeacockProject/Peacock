@@ -17,8 +17,9 @@ with the active flavor under `/flavors/<flavor>`, and writes a per-device disk
 image plus `boot.img`. The flash-set path (used by the builder GUI) adds the
 bootloader and PRP recovery images (`mk` chainloader, `lk2nd`).
 `peacock build-packages` produces standalone `.feather` packages for the base
-layer, and `peacock bootstrap-flavor` produces the prebuilt distro rootfs used
-for the on-device flavor layer.
+layer, and `peacock bootstrap-flavor` produces the prebuilt distro rootfs for
+builder/assemble flows. The on-device installer uses the flavor's signed
+`install.toml` blueprint instead.
 
 This is the build front-end for the wider PeacockOS project. It is not the
 on-device package manager (that's [feather](../feather/) — `ftr`); it is not
@@ -115,7 +116,7 @@ go build -o peacock ./cmd/peacock
 # Or rebuild one port end-to-end and stop.
 ./peacock build-packages --device oppo-a16 -p linux-oppo-a16
 
-# Bootstrap a distro flavor rootfs for the on-device flavor layer.
+# Bootstrap a distro flavor rootfs for builder/assemble flows.
 ./peacock bootstrap-flavor --flavor arch --arch aarch64 --out /tmp/arch-rootfs
 ```
 
