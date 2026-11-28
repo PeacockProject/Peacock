@@ -152,10 +152,16 @@ func (p *Package) ResolvedLayout() string {
 	return "system"
 }
 
-// ResolvedPrefix returns the on-disk overlay root for the package. If
-// the manifest sets [install].prefix explicitly we use it verbatim;
-// otherwise we derive a sensible default from the layout per the
-// meta-distro plan.
+// ResolvedPrefix returns the prefix used to derive dependency search
+// paths in the build environment (bin/, lib/, include/, ...). If the
+// manifest sets [install].prefix explicitly we use it verbatim;
+// otherwise we derive a default from the layout.
+//
+// For layout=system this is "/usr" even though feather overlays the
+// stage tree at "/": system packages install into the FHS /usr tree
+// (or /bin, /sbin, /etc, ...), so their tools and libraries are found
+// at /usr/bin, /usr/lib, and so on. For app/compat this is the real
+// on-disk overlay root.
 func (p *Package) ResolvedPrefix() string {
 	if p == nil {
 		return "/usr"
@@ -207,8 +213,8 @@ func LoadPackage(path string) (*Package, error) {
 	}
 
 	// layout="peacock" wrote packages under the retired /peacock overlay.
-	// Reject it instead of silently installing at /usr via ResolvedPrefix's
-	// default, so an old manifest fails with a fixable error.
+	// Reject it instead of silently accepting it as layout=system, so an
+	// old manifest fails with a fixable error.
 	if pkg.Install.Layout == "peacock" {
 		return nil, fmt.Errorf("%s: [install].layout = \"peacock\" was removed when the base became the root filesystem; use layout = \"system\" and install at the final path", path)
 	}

@@ -52,7 +52,7 @@ func TestResolvedLayoutNilReceiver(t *testing.T) {
 // TestResolvedPrefix tables every layout against both the explicit
 // override path and the layout-default path. Per the meta-distro plan:
 //
-//	system  -> /usr
+//	system  -> /usr  (dependency-search prefix; the install root is /)
 //	app     -> /apps/<name>
 //	compat  -> /compat/<runtime>
 func TestResolvedPrefix(t *testing.T) {
