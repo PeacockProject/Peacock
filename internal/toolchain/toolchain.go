@@ -1,9 +1,13 @@
 // Package toolchain resolves a port's abstract build capabilities (e.g.
-// "c-toolchain") into concrete distro packages, per build mode × target
-// arch × flavor, using peacock-ports/toolchains.toml. It replaces the
-// gcc-<arch> alias-injection shim with a typed, fail-fast model.
+// "c-toolchain") into concrete PeacockOS packages, per libc (glibc or
+// musl) and build mode (native or cross), using
+// peacock-ports/toolchains.toml.
 //
-// See Peacock/docs/design/toolchain-capabilities.md for the design.
+// The retired axis was the base-distro build flavor (arch/debian/alpine).
+// PeacockOS base packages declare [package].libc instead; guest flavors
+// never select the build environment.
+//
+// See Peacock/docs/design/peacockos-build-environment.md for the design.
 package toolchain
 
 import (
@@ -14,6 +18,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"peacock/internal/manifest"
 	"peacock/internal/ports"
 )
 
@@ -22,8 +27,8 @@ import (
 // dir.
 var Root = ""
 
-// entry is one (capability, mode, flavor) cell: either a package list or
-// an explicit unsupported reason. Exactly one should be set.
+// entry is one (libc, mode, capability) cell: either a package list or an
+// explicit unsupported reason. Exactly one should be set.
 type entry struct {
 	Packages    []string `toml:"packages"`
 	Unsupported string   `toml:"unsupported"`
@@ -31,23 +36,23 @@ type entry struct {
 
 // file mirrors toolchains.toml.
 //
-//	[triples]  arch -> GNU triple
-//	[debarch]  arch -> Debian arch tag
-//	[capabilities.<name>.<mode>.<flavor>]  -> entry
+//	[triples.<libc>]  arch -> GNU triple
+//	[libc.<libc>.<mode>.<capability>]  -> entry
 type file struct {
-	Triples      map[string]string                      `toml:"triples"`
-	Debarch      map[string]string                      `toml:"debarch"`
-	Capabilities map[string]map[string]map[string]entry `toml:"capabilities"`
+	Triples map[string]map[string]string           `toml:"triples"`
+	Libc    map[string]map[string]map[string]entry `toml:"libc"`
 }
 
 // Resolution is the result of resolving a port's capabilities.
 type Resolution struct {
-	// Packages to install into the build chroot for the resolved
+	// Packages to install into the build environment for the resolved
 	// capabilities (in addition to the port's plain build_deps).
 	Packages []string
 	// CrossCompile is the derived CROSS_COMPILE prefix (e.g.
-	// "aarch64-linux-gnu-") when cross-building, else "". Callers honor an
-	// explicit port [build].cross_compile over this.
+	// "aarch64-linux-gnu-") when a cross-named compiler is used, else "".
+	// Musl builds always set it because musl-cross-<arch> is a cross
+	// toolchain even when the target arch is the host arch. Callers honor
+	// an explicit port [build].cross_compile over this.
 	CrossCompile string
 }
 
@@ -74,32 +79,30 @@ func loadFile() (*file, string, error) {
 }
 
 // Resolve turns a port's capabilities into concrete packages + a derived
-// CROSS_COMPILE. cross selects the cross vs native package set;
-// targetArch + tripleOverride determine the {triple}/{debarch}
-// substitutions and the derived prefix. flavor is the active base distro.
+// CROSS_COMPILE. libc is the package's [package].libc (empty defaults to
+// glibc). cross selects the cross vs native package set; targetArch +
+// tripleOverride determine the {triple}/{arch} substitutions and the
+// derived prefix.
 //
-// Every failure (unknown capability, no entry for the flavor, an
-// "unsupported" cell, a missing triple/debarch for a referenced token)
-// returns an error at this point — before any chroot work — so a bad
-// combo fails fast rather than mid-pacman.
-func Resolve(capabilities []string, targetArch, tripleOverride, flavor string, cross bool) (Resolution, error) {
+// Every failure (invalid libc, unknown capability, no entry for the
+// libc/mode, an "unsupported" cell, a missing triple/arch for a
+// referenced token) returns an error at this point — before any build
+// work — so a bad combo fails fast rather than mid-build.
+func Resolve(capabilities []string, targetArch, tripleOverride, libcName string, cross bool) (Resolution, error) {
 	var res Resolution
-	if len(capabilities) == 0 {
-		// No capabilities: still derive CROSS_COMPILE when cross-building
-		// so a port that only declares target_arch gets a sane prefix.
-		if cross && targetArch != "" {
-			f, _, err := loadFile()
-			if err != nil {
-				return res, err
-			}
-			res.CrossCompile = deriveCC(f, targetArch, tripleOverride)
-		} else if cross && tripleOverride != "" {
-			res.CrossCompile = tripleOverride + "-"
-		}
-		return res, nil
+
+	libcName = strings.TrimSpace(libcName)
+	if libcName == "" {
+		libcName = manifest.LibcGlibc
 	}
-	if flavor == "" {
-		flavor = "arch"
+	if !manifest.IsValidLibc(libcName) {
+		return res, fmt.Errorf("toolchain: invalid libc %q (valid: %s)", libcName, strings.Join(manifest.ValidLibcs, ", "))
+	}
+
+	// Glibc native builds with no capabilities need no table at all. Musl
+	// and cross builds always consult it to derive CROSS_COMPILE.
+	if len(capabilities) == 0 && !cross && libcName != manifest.LibcMusl {
+		return res, nil
 	}
 
 	f, path, err := loadFile()
@@ -114,47 +117,55 @@ func Resolve(capabilities []string, targetArch, tripleOverride, flavor string, c
 
 	triple := tripleOverride
 	if triple == "" && targetArch != "" {
-		triple = f.Triples[targetArch]
+		triple = f.Triples[libcName][targetArch]
 	}
-	debarch := f.Debarch[targetArch]
+	if libcName == manifest.LibcMusl && targetArch != "" && triple == "" {
+		return res, fmt.Errorf("toolchain: no %s triple for target arch %q in %s", libcName, targetArch, path)
+	}
 
-	for _, cap := range capabilities {
-		modes, ok := f.Capabilities[cap]
+	arch := portArch(targetArch)
+
+	if len(capabilities) > 0 {
+		modes, ok := f.Libc[libcName]
 		if !ok {
-			return res, fmt.Errorf("toolchain: unknown capability %q (not in %s)", cap, path)
+			return res, fmt.Errorf("toolchain: libc %q has no toolchain table in %s", libcName, path)
 		}
-		flavors, ok := modes[mode]
+		caps, ok := modes[mode]
 		if !ok {
-			return res, fmt.Errorf("toolchain: capability %q has no %q block in %s", cap, mode, path)
+			return res, fmt.Errorf("toolchain: libc %q has no %q block in %s", libcName, mode, path)
 		}
-		e, ok := flavors[flavor]
-		if !ok {
-			return res, fmt.Errorf("toolchain: capability %q (%s) undefined for flavor %q in %s", cap, mode, flavor, path)
-		}
-		if e.Unsupported != "" {
-			return res, fmt.Errorf("toolchain: capability %q (%s/%s) unsupported: %s", cap, mode, flavor, e.Unsupported)
-		}
-		for _, p := range e.Packages {
-			sub, err := substitute(p, triple, debarch, targetArch)
-			if err != nil {
-				return res, err
+		for _, cap := range capabilities {
+			e, ok := caps[cap]
+			if !ok {
+				return res, fmt.Errorf("toolchain: capability %q undefined for libc %q (%s) in %s", cap, libcName, mode, path)
 			}
-			res.Packages = append(res.Packages, sub)
+			if e.Unsupported != "" {
+				return res, fmt.Errorf("toolchain: capability %q (%s/%s) unsupported: %s", cap, libcName, mode, e.Unsupported)
+			}
+			for _, p := range e.Packages {
+				sub, err := substitute(p, triple, arch, targetArch)
+				if err != nil {
+					return res, err
+				}
+				res.Packages = append(res.Packages, sub)
+			}
 		}
 	}
 
-	if cross {
-		res.CrossCompile = deriveCC(f, targetArch, tripleOverride)
+	// Musl always uses the <triple>- prefixed cross compiler. Glibc only
+	// derives a prefix when cross-building.
+	if cross || libcName == manifest.LibcMusl {
+		res.CrossCompile = deriveCC(f, libcName, targetArch, tripleOverride)
 	}
 	return res, nil
 }
 
 // deriveCC computes the CROSS_COMPILE prefix from the triple
-// (override → table). Returns "" if neither yields a triple.
-func deriveCC(f *file, targetArch, tripleOverride string) string {
+// (override -> table). Returns "" if neither yields a triple.
+func deriveCC(f *file, libcName, targetArch, tripleOverride string) string {
 	t := tripleOverride
 	if t == "" && targetArch != "" {
-		t = f.Triples[targetArch]
+		t = f.Triples[libcName][targetArch]
 	}
 	if t == "" {
 		return ""
@@ -162,20 +173,34 @@ func deriveCC(f *file, targetArch, tripleOverride string) string {
 	return t + "-"
 }
 
-// substitute expands {triple} / {debarch} in a package string,
-// fail-fast when a referenced token has no value for the arch.
-func substitute(pkg, triple, debarch, targetArch string) (string, error) {
+// portArch maps a target arch to the name used by PeacockOS toolchain
+// packages (musl-cross-<arch>, cross-gcc-<arch>). armv7h and armv7 share
+// the armv7 package.
+func portArch(targetArch string) string {
+	switch targetArch {
+	case "armv7", "armv7h":
+		return "armv7"
+	case "aarch64", "x86_64":
+		return targetArch
+	default:
+		return targetArch
+	}
+}
+
+// substitute expands {triple} / {arch} in a package string, fail-fast
+// when a referenced token has no value for the arch.
+func substitute(pkg, triple, arch, targetArch string) (string, error) {
 	if strings.Contains(pkg, "{triple}") {
 		if triple == "" {
 			return "", fmt.Errorf("toolchain: %q needs {triple} but no triple for arch %q", pkg, targetArch)
 		}
 		pkg = strings.ReplaceAll(pkg, "{triple}", triple)
 	}
-	if strings.Contains(pkg, "{debarch}") {
-		if debarch == "" {
-			return "", fmt.Errorf("toolchain: %q needs {debarch} but no debarch for arch %q", pkg, targetArch)
+	if strings.Contains(pkg, "{arch}") {
+		if arch == "" {
+			return "", fmt.Errorf("toolchain: %q needs {arch} but no target arch was given", pkg)
 		}
-		pkg = strings.ReplaceAll(pkg, "{debarch}", debarch)
+		pkg = strings.ReplaceAll(pkg, "{arch}", arch)
 	}
 	return pkg, nil
 }

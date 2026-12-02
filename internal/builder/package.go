@@ -83,7 +83,7 @@ func (b *Builder) PackageArtifact(buildDir string, pkg *manifest.Package, arch s
 	if arch == "armv7" {
 		pacmanArch = "armv7h"
 	}
-	version := fmt.Sprintf("%s-1", pkg.Package.Version)
+	version := pkg.FullVersionFor(arch)
 
 	store := filepath.Join(b.PackagesDir(), pacmanArch)
 	if err := os.MkdirAll(store, 0755); err != nil {

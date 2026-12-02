@@ -185,43 +185,67 @@ func lockedWriter() io.Writer {
 	return syncWriter{w: w}
 }
 
+// LockedWriter returns a writer that serializes writes to the current log
+// writer. Callers that tee command output (for example to inspect startup
+// errors) should use it for both stdout and stderr so the copy goroutines
+// cannot race the GUI's non-file log sink.
+func LockedWriter() io.Writer { return lockedWriter() }
+
 // Run runs the command and streams stdout/stderr to the log writer.
 func Run(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	w := lockedWriter()
 	cmd.Stdout = w
 	cmd.Stderr = w
-	return runCmd(cmd)
+	return runCmdWithPrefix(cmd, true)
 }
 
 // RunCmd runs the provided command, wiring stdout/stderr to the log writer.
 func RunCmd(cmd *exec.Cmd) error {
+	return runCmdWithPrefix(cmd, true)
+}
+
+// RunCmdDirect is RunCmd without the global exec prefix. Sandbox runners
+// need this: bwrap must execute on the host even when the pipeline has
+// configured a `sudo chroot <host-chroot>` prefix for host-chroot mode.
+func RunCmdDirect(cmd *exec.Cmd) error {
+	return runCmdWithPrefix(cmd, false)
+}
+
+// RunOutput runs a command and returns its stdout while logging it too.
+func RunOutput(cmd *exec.Cmd) (string, error) {
+	return runOutputWithPrefix(cmd, true)
+}
+
+// RunOutputDirect is RunOutput without the global exec prefix.
+func RunOutputDirect(cmd *exec.Cmd) (string, error) {
+	return runOutputWithPrefix(cmd, false)
+}
+
+func runOutputWithPrefix(cmd *exec.Cmd, withPrefix bool) (string, error) {
+	var buf bytes.Buffer
+	cmd.Stdout = io.MultiWriter(&buf, lockedWriter())
+	if cmd.Stderr == nil {
+		cmd.Stderr = lockedWriter()
+	}
+	err := runCmdWithPrefix(cmd, withPrefix)
+	return buf.String(), err
+}
+
+func runCmdWithPrefix(cmd *exec.Cmd, withPrefix bool) error {
 	if cmd.Stdout == nil {
 		cmd.Stdout = lockedWriter()
 	}
 	if cmd.Stderr == nil {
 		cmd.Stderr = lockedWriter()
 	}
-	return runCmd(cmd)
-}
-
-// RunOutput runs a command and returns its stdout while logging it too.
-func RunOutput(cmd *exec.Cmd) (string, error) {
-	var buf bytes.Buffer
-	cmd.Stdout = io.MultiWriter(&buf, lockedWriter())
-	if cmd.Stderr == nil {
-		cmd.Stderr = lockedWriter()
-	}
-	err := runCmd(cmd)
-	return buf.String(), err
-}
-
-func runCmd(cmd *exec.Cmd) error {
 	// Wrap the command in the configured exec prefix (e.g.
 	// `sudo chroot <root>`). No-op when no prefix is set. This is the
 	// single funnel all three entry points (Run/RunCmd/RunOutput) reach,
 	// so every command is wrapped here exactly once.
-	applyExecPrefix(cmd)
+	if withPrefix {
+		applyExecPrefix(cmd)
+	}
 
 	// Ensure separate process group for signal cleanup.
 	if cmd.SysProcAttr == nil {

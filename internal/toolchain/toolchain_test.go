@@ -12,27 +12,30 @@ func writeFixture(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	const toml = `
-[triples]
+[triples.glibc]
 aarch64 = "aarch64-linux-gnu"
 armv7h  = "arm-linux-gnueabihf"
 
-[debarch]
-aarch64 = "arm64"
-armv7h  = "armhf"
+[triples.musl]
+aarch64 = "aarch64-linux-musl"
+armv7h  = "arm-linux-musleabihf"
 
-[capabilities.c-toolchain.native.arch]
-packages = ["base-devel"]
-[capabilities.c-toolchain.native.debian]
-packages = ["build-essential"]
+[libc.glibc.native.c-toolchain]
+packages = ["gcc"]
+[libc.glibc.native.cxx-toolchain]
+packages = ["gcc"]
 
-[capabilities.c-toolchain.cross.arch]
-packages = ["{triple}-gcc", "{triple}-binutils"]
-[capabilities.c-toolchain.cross.debian]
-packages = ["crossbuild-essential-{debarch}"]
-[capabilities.c-toolchain.cross.alpine]
-unsupported = "no linux-gnu cross on Alpine"
+[libc.glibc.cross.c-toolchain]
+packages = ["cross-gcc-{arch}"]
+[libc.glibc.cross.unsupported-cap]
+unsupported = "no glibc cross variant for this capability"
+
+[libc.musl.native.c-toolchain]
+packages = ["musl-cross-{arch}"]
+[libc.musl.cross.c-toolchain]
+packages = ["musl-cross-{arch}"]
 `
-	if err := os.WriteFile(filepath.Join(dir, "toolchains.toml"), []byte(toml), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "toolchains.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	old := Root
@@ -52,13 +55,13 @@ func eq(a, b []string) bool {
 	return true
 }
 
-func TestResolveCrossArch(t *testing.T) {
+func TestResolveCrossGlibc(t *testing.T) {
 	writeFixture(t)
-	res, err := Resolve([]string{"c-toolchain"}, "aarch64", "", "arch", true)
+	res, err := Resolve([]string{"c-toolchain"}, "aarch64", "", "glibc", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"aarch64-linux-gnu-gcc", "aarch64-linux-gnu-binutils"}
+	want := []string{"cross-gcc-aarch64"}
 	if !eq(res.Packages, want) {
 		t.Fatalf("packages = %v, want %v", res.Packages, want)
 	}
@@ -67,41 +70,67 @@ func TestResolveCrossArch(t *testing.T) {
 	}
 }
 
-func TestResolveCrossDebianUsesMeta(t *testing.T) {
+func TestResolveNativeGlibc(t *testing.T) {
 	writeFixture(t)
-	res, err := Resolve([]string{"c-toolchain"}, "aarch64", "", "debian", true)
+	res, err := Resolve([]string{"c-toolchain"}, "aarch64", "", "glibc", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"crossbuild-essential-arm64"}
-	if !eq(res.Packages, want) {
-		t.Fatalf("packages = %v, want %v", res.Packages, want)
-	}
-}
-
-func TestResolveNative(t *testing.T) {
-	writeFixture(t)
-	res, err := Resolve([]string{"c-toolchain"}, "aarch64", "", "arch", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !eq(res.Packages, []string{"base-devel"}) {
-		t.Fatalf("packages = %v, want [base-devel]", res.Packages)
+	if !eq(res.Packages, []string{"gcc"}) {
+		t.Fatalf("packages = %v, want [gcc]", res.Packages)
 	}
 	if res.CrossCompile != "" {
 		t.Fatalf("native CrossCompile = %q, want empty", res.CrossCompile)
 	}
 }
 
-func TestResolveTripleOverride(t *testing.T) {
+func TestResolveEmptyLibcDefaultsToGlibc(t *testing.T) {
 	writeFixture(t)
-	res, err := Resolve([]string{"c-toolchain"}, "armv7h", "arm-eabi", "arch", true)
+	res, err := Resolve([]string{"c-toolchain"}, "aarch64", "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"arm-eabi-gcc", "arm-eabi-binutils"}
-	if !eq(res.Packages, want) {
-		t.Fatalf("packages = %v, want %v", res.Packages, want)
+	if !eq(res.Packages, []string{"gcc"}) {
+		t.Fatalf("packages = %v, want [gcc]", res.Packages)
+	}
+}
+
+func TestResolveMuslUsesCrossCompilerEvenWhenNative(t *testing.T) {
+	writeFixture(t)
+	res, err := Resolve([]string{"c-toolchain"}, "aarch64", "", "musl", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eq(res.Packages, []string{"musl-cross-aarch64"}) {
+		t.Fatalf("packages = %v, want [musl-cross-aarch64]", res.Packages)
+	}
+	if res.CrossCompile != "aarch64-linux-musl-" {
+		t.Fatalf("CrossCompile = %q, want aarch64-linux-musl-", res.CrossCompile)
+	}
+}
+
+func TestResolveMuslArmv7hUsesArmv7Package(t *testing.T) {
+	writeFixture(t)
+	res, err := Resolve([]string{"c-toolchain"}, "armv7h", "", "musl", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eq(res.Packages, []string{"musl-cross-armv7"}) {
+		t.Fatalf("packages = %v, want [musl-cross-armv7]", res.Packages)
+	}
+	if res.CrossCompile != "arm-linux-musleabihf-" {
+		t.Fatalf("CrossCompile = %q, want arm-linux-musleabihf-", res.CrossCompile)
+	}
+}
+
+func TestResolveTripleOverride(t *testing.T) {
+	writeFixture(t)
+	res, err := Resolve([]string{"c-toolchain"}, "armv7h", "arm-eabi", "glibc", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eq(res.Packages, []string{"cross-gcc-armv7"}) {
+		t.Fatalf("packages = %v, want [cross-gcc-armv7]", res.Packages)
 	}
 	if res.CrossCompile != "arm-eabi-" {
 		t.Fatalf("CrossCompile = %q, want arm-eabi-", res.CrossCompile)
@@ -110,32 +139,54 @@ func TestResolveTripleOverride(t *testing.T) {
 
 func TestResolveUnsupportedFailsFast(t *testing.T) {
 	writeFixture(t)
-	_, err := Resolve([]string{"c-toolchain"}, "aarch64", "", "alpine", true)
+	_, err := Resolve([]string{"unsupported-cap"}, "aarch64", "", "glibc", true)
 	if err == nil {
-		t.Fatal("expected unsupported error for alpine cross, got nil")
+		t.Fatal("expected unsupported error, got nil")
 	}
 }
 
 func TestResolveUnknownCapability(t *testing.T) {
 	writeFixture(t)
-	_, err := Resolve([]string{"nonexistent"}, "aarch64", "", "arch", true)
+	_, err := Resolve([]string{"nonexistent"}, "aarch64", "", "glibc", true)
 	if err == nil {
 		t.Fatal("expected error for unknown capability, got nil")
 	}
 }
 
-func TestResolveMissingTripleFailsFast(t *testing.T) {
+func TestResolveInvalidLibcFailsFast(t *testing.T) {
 	writeFixture(t)
-	// x86_64 has no [triples] entry in the fixture; cross build needs one.
-	_, err := Resolve([]string{"c-toolchain"}, "x86_64", "", "arch", true)
+	_, err := Resolve([]string{"c-toolchain"}, "aarch64", "", "uclibc", true)
 	if err == nil {
-		t.Fatal("expected missing-triple error, got nil")
+		t.Fatal("expected invalid-libc error, got nil")
 	}
 }
 
-func TestResolveNoCapabilitiesDerivesCC(t *testing.T) {
+func TestResolveCrossGlibcMissingTripleLeavesCCEmpty(t *testing.T) {
 	writeFixture(t)
-	res, err := Resolve(nil, "aarch64", "", "arch", true)
+	// x86_64 has no [triples.glibc] entry in the fixture. The cross
+	// package still resolves from {arch}; the build plan rejects the
+	// empty CROSS_COMPILE later.
+	res, err := Resolve([]string{"c-toolchain"}, "x86_64", "", "glibc", true)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if res.CrossCompile != "" {
+		t.Fatalf("CrossCompile = %q, want empty without a triple", res.CrossCompile)
+	}
+}
+
+func TestResolveMuslMissingTripleFailsFast(t *testing.T) {
+	writeFixture(t)
+	// x86_64 has no [triples.musl] entry in the fixture.
+	_, err := Resolve([]string{"c-toolchain"}, "x86_64", "", "musl", false)
+	if err == nil {
+		t.Fatal("expected missing musl-triple error, got nil")
+	}
+}
+
+func TestResolveNoCapabilitiesDerivesGlibcCC(t *testing.T) {
+	writeFixture(t)
+	res, err := Resolve(nil, "aarch64", "", "glibc", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,5 +195,19 @@ func TestResolveNoCapabilitiesDerivesCC(t *testing.T) {
 	}
 	if res.CrossCompile != "aarch64-linux-gnu-" {
 		t.Fatalf("CrossCompile = %q, want aarch64-linux-gnu-", res.CrossCompile)
+	}
+}
+
+func TestResolveNoCapabilitiesDerivesMuslCC(t *testing.T) {
+	writeFixture(t)
+	res, err := Resolve(nil, "aarch64", "", "musl", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Packages) != 0 {
+		t.Fatalf("packages = %v, want none", res.Packages)
+	}
+	if res.CrossCompile != "aarch64-linux-musl-" {
+		t.Fatalf("CrossCompile = %q, want aarch64-linux-musl-", res.CrossCompile)
 	}
 }

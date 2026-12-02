@@ -1,47 +1,41 @@
-# Design: build capabilities + toolchain resolution
+# Design: build capabilities + libc-keyed toolchain resolution
 
 Status: **implemented** — peacock-ports `toolchains.toml` + `internal/toolchain`
-resolver + manifest `capabilities`/`triple` fields; daisy kernel ports migrated.
-The `[capabilities.<cap>.<mode>.<flavor>]` nested-table form below is the
-shipped shape (the earlier inline `{ unsupported = … }` was illustrative).
+resolver + manifest `[package].libc` / `capabilities` / `triple` fields.
 Scope: `peacock-ports` (schema + data) and `Peacock` (manifest, resolver)
-Supersedes: the `gcc-<target_arch>` alias-injection shim
-(peacock-ports `02cf905`, Peacock `e93dfb5`)
+Supersedes: the distro-flavor-keyed table and the `gcc-<target_arch>`
+alias-injection shim.
 
 ## Context
 
-Kernel ports cross-compile for ARM. They used to hardcode the cross
+Kernel ports cross-compile for ARM. They used to hardcode a distro cross
 toolchain in `build_deps`:
 
 ```toml
 build_deps = [..., "aarch64-linux-gnu-binutils", "aarch64-linux-gnu-gcc"]
 ```
 
-Those are **Arch-x86 cross-package names** baked into a port. They break
-in any chroot that isn't Arch-x86: wrong on Debian/Alpine (different
-names), wrong in qemu mode (you want *native* gcc in the emulated target
-chroot, not a cross compiler), and absent from the archlinuxarm repos
-(which is what blew up the xiaomi-daisy + PRP kernel builds).
+Those are Arch-x86 package names baked into a port. They break in any build
+environment that is not Arch-x86 and they make the build depend on a distro
+package database rather than PeacockOS's own packages.
 
-The current shim improved the port side — ports now declare
-`target_arch = "aarch64"` and Peacock injects an abstract `gcc-<arch>`
-token that the flat `flavors/*/aliases.toml` table expands per distro.
-But the shim has four smells:
+PeacockOS is now its own distro. A build environment is a PeacockOS rootfs
+with a native feather DB. The only build axis a base package declares is its
+target libc:
 
-1. **Stringly-typed.** `gcc-<arch>` is a string spliced into `build_deps`
-   and resolved by a flat string→string map. A missing entry silently
-   falls through to the literal token and fails at `pacman -S` time.
-2. **Conflated concerns.** Simple renames (`python→python3`) and
-   arch×mode-parameterized toolchain expansion live in the same flat map.
-3. **Three arch fields that must agree, unenforced** — `cross_compile`
-   prefix, `target_arch`, the injected token. The samsung `arm-eabi-`
-   mismatch is this seam showing.
-4. **Only gcc is abstracted.** A cross pkg-config, a target sysroot, or
-   qemu helpers have no equivalent — gcc got special-cased.
+```toml
+[package]
+libc = "glibc"   # glibc | musl; default is glibc
+```
 
-This design replaces the shim with a model that scales to N distros × M
-arches × build modes and beyond gcc, without a file-per-package
-explosion.
+- `glibc` — native toolchain, dynamic userland, desktop, and the toolchain
+  itself.
+- `musl` — musl cross toolchain, used for static recovery/initramfs binaries.
+
+There is no `native`/`static`/`live`/`bootstrap` profile and no `kind`,
+`stage`, `link`, or `profile` key in package metadata. The guest flavor
+(`flavors/<flavor>`) is unrelated to the base build environment and is never
+consulted for a base package.
 
 ## Model: capabilities vs build_deps
 
@@ -49,194 +43,178 @@ A port splits its build-time needs into two kinds:
 
 ```toml
 [build]
-build_deps   = ["bc", "dtc", "openssl"]   # plain packages → rename table (flavors/)
-capabilities = ["c-toolchain"]            # abstract needs → resolved by mode × arch × flavor
+build_deps   = ["bc", "dtc", "openssl"]   # normal PeacockOS packages
+capabilities = ["c-toolchain"]            # resolved by libc × mode × target arch
 target_arch  = "aarch64"
-# triple = "arm-eabi"                      # optional per-port override (see below)
+# triple = "arm-eabi"                      # optional per-port override
 ```
 
-- **`build_deps`** — unchanged from today. Flat per-distro renames via
-  `flavors/<flavor>/aliases.toml`. Right tool for renames; stays.
-- **`capabilities`** — abstract requirements resolved knowing the build
-  **mode** and **target triple**. The resolver picks the native vs cross
-  package set and templates the triple in.
+- **`build_deps`** — PeacockOS package names, installed by ftr from the normal
+  repository into the sandbox overlay immediately before the build. There is
+  no per-flavor alias table in the base build path. The shared rootfs supplies
+  only ftr, glibc, and POSIX basics, so every tool a script invokes must be
+  declared here unless a capability resolves it.
+- **`capabilities`** — abstract requirements resolved from the package's
+  `libc` and the build **mode** (native or cross). The resolver picks the
+  matching compiler package and templates the target arch/triple in.
 
-Both kinds install into the same build chroot for a given mode (host-arch
-chroot for cross, target-arch chroot for qemu/native), so composition is
-trivial — no split install path.
+Both kinds are installed into the same build overlay.
 
-## Principle: lean on the distro's own packages
+## Principle: PeacockOS owns its toolchain
 
-Where a distro blesses a meta-package or group for a capability, **use
-it** rather than hand-enumerating its members. Distros already solved
-"what's the toolchain for arch X"; depending on their package means the
-distro maintains its contents and we never drift.
+Every toolchain entry names a normal PeacockOS package from the per-arch
+`peacock` repository. There are no Arch, Debian, Alpine, or Fedora package
+names in `toolchains.toml`.
 
-| distro | native C toolchain | cross C toolchain (aarch64) |
-|---|---|---|
-| Debian/Ubuntu | `build-essential` (meta) | `crossbuild-essential-arm64` (meta) |
-| Arch | `base-devel` (group) | *no meta* → enumerate `aarch64-linux-gnu-gcc aarch64-linux-gnu-binutils` |
-| Alpine | `build-base` (meta) | none official → `unsupported` |
-| Fedora (future) | `@development-tools` | `gcc-aarch64-linux-gnu` |
+| libc | native | cross |
+| --- | --- | --- |
+| `glibc` | `gcc` (resolved as a build dependency and installed by ftr) | `cross-gcc-<arch>` (binutils + GCC; `aarch64` also carries a glibc sysroot) |
+| `musl` | `musl-cross-<arch>` | `musl-cross-<arch>` |
 
-Rule: **prefer the distro's meta/group; enumerate individual packages
-only as a fallback** where the distro has none (Arch cross). This trims
-what we own to "the distro's blessed package name" plus the arch-naming
-tables below.
+`cross-gcc-aarch64` is the full glibc variant: it builds target Linux UAPI
+headers and glibc 2.42 into `/usr/aarch64-linux-gnu` and configures GCC with
+that sysroot. The armv7 and x86_64 cross packages remain freestanding
+binutils + GCC for kernels and bootloaders.
 
-## Data: one file, triple- and distro-arch-keyed
+`musl-cross-<arch>` is a cross compiler even when the target arch is the
+build host's arch, so musl builds always set a triple prefix. The
+`musl-cross-*` ports are ordinary glibc packages built with the native GCC;
+their output targets musl. They are not built inside a musl rootfs.
 
-The GNU **triple** is the canonical key for `CROSS_COMPILE` and for
-distros whose package names are triple-based (Arch). But distro
-meta-packages use the **distro's own arch name** (`arm64`, `armhf`), not
-the triple — so we also carry a per-distro arch table. A single
+## Data: one libc-keyed file
+
 `peacock-ports/toolchains.toml`:
 
 ```toml
-# GNU triple → CROSS_COMPILE + triple-based package names (Arch, Fedora).
-[triples]
+# GNU triples per libc per target arch. Source of truth for CROSS_COMPILE.
+[triples.glibc]
 aarch64 = "aarch64-linux-gnu"
 armv7h  = "arm-linux-gnueabihf"
 x86_64  = "x86_64-pc-linux-gnu"
 
-# Debian/Ubuntu arch tags → their meta-packages (crossbuild-essential-*).
-[debarch]
-aarch64 = "arm64"
-armv7h  = "armhf"
+[triples.musl]
+aarch64 = "aarch64-linux-musl"
+armv7h  = "arm-linux-musleabihf"
+x86_64  = "x86_64-linux-musl"
 
-# C/C++ toolchain capability. Each [capabilities.<cap>.<mode>.<flavor>]
-# cell is a table with either `packages = [...]` or `unsupported = "..."`.
-[capabilities.c-toolchain.native.arch]    # qemu/native: native toolchain, TARGET chroot
-packages = ["base-devel"]
-[capabilities.c-toolchain.native.debian]
-packages = ["build-essential"]
-[capabilities.c-toolchain.native.alpine]
-packages = ["build-base"]
+# Each [libc.<libc>.<mode>.<capability>] cell is a table with either
+# packages = [...] or unsupported = "...".
+[libc.glibc.native.c-toolchain]
+packages = ["gcc"]
 
-[capabilities.c-toolchain.cross.arch]     # cross: distro's blessed package, HOST chroot
-packages = ["{triple}-gcc", "{triple}-binutils"]   # no meta on Arch → enumerate
-[capabilities.c-toolchain.cross.debian]
-packages = ["crossbuild-essential-{debarch}"]      # lean on Debian's meta
-[capabilities.c-toolchain.cross.alpine]
-unsupported = "Alpine ships no linux-gnu cross toolchain; use use_qemu=true"
+[libc.glibc.cross.c-toolchain]
+packages = ["cross-gcc-{arch}"]
+
+[libc.musl.native.c-toolchain]
+packages = ["musl-cross-{arch}"]
+
+[libc.musl.cross.c-toolchain]
+packages = ["musl-cross-{arch}"]
 ```
 
-Substitution tokens available in any package string: `{triple}`
-(from `[triples]`) and `{debarch}` (from `[debarch]`). An entry uses
-whichever its distro's package naming wants.
+Substitution tokens available in any package string:
 
-- New distro → add a key to each block (+ an arch-name table if its
-  packages aren't triple-based).
-- New arch → one line in `[triples]` (and `[debarch]` if Debian-family
-  support is wanted).
-- New capability → a new `[<name>.native]` / `[<name>.cross]` section
-  (e.g. `[rust-toolchain]`, a future `[sysroot]`).
-- The real capability count stays tiny (C, maybe Rust, sysroot), so this
-  never becomes a directory — it's one file. This is the answer to the
-  earlier "no file-per-package explosion" constraint.
+- `{triple}` — from `[triples.<libc>]`
+- `{arch}` — the port arch: `aarch64`, `armv7`, or `x86_64` (the `armv7h`
+  target maps to `armv7` for package names)
 
-## cross_compile is derived, not declared
+- New libc → add `[triples.<libc>]` and `[libc.<libc>.*]` entries.
+- New arch → one line in each `[triples.<libc>]` table.
+- New capability → a new `<capability>` key in the relevant libc/mode tables
+  (e.g. `cxx-toolchain`, a future `sysroot`).
 
-`CROSS_COMPILE` is computed from the triple, so the make prefix and the
-toolchain packages can never disagree:
+## CROSS_COMPILE is derived, not declared
+
+`CROSS_COMPILE` is computed from the libc triple, so the make prefix and the
+toolchain packages cannot disagree:
 
 ```
-CROSS_COMPILE = triples[target_arch] + "-"     # e.g. "aarch64-linux-gnu-"
+glibc native:  ""
+glibc cross:   triples.glibc[target_arch] + "-"
+musl:          triples.musl[target_arch]  + "-"   # always, even natively
 ```
 
-- Removes `cross_compile` from the kernel ports.
-- The per-port `triple` override (e.g. samsung `arm-eabi`) flows into
-  *both* the package resolution and the derived `CROSS_COMPILE`, so the
-  oddball case stays consistent by construction.
-- An explicit `[build].cross_compile` remains honored as a final escape
-  hatch (wins over the derivation) for a port that truly needs it.
+- The per-port `triple` override (e.g. samsung `arm-eabi`) flows into *both*
+  package resolution and the derived `CROSS_COMPILE`.
+- An explicit `[build].cross_compile` remains honored as a final escape hatch
+  (wins over the derivation) for a port that truly needs it.
 
 ## Resolver contract (Go)
 
-Lives in `internal/builder` (or a new `internal/toolchain`), consumed by
-`BuildPackageInChroot` where `ResolveBuildDeps` is called today.
+Lives in `internal/toolchain`, consumed by `resolveBuildPlan`:
 
 ```
-ResolveCapabilities(caps []string, targetArch, triple, flavor string, mode Mode)
-    (pkgs []string, crossCompile string, err error)
+Resolve(caps []string, targetArch, triple, libc string, cross bool)
+    (Resolution, error)
+
+type Resolution struct {
+    Packages     []string
+    CrossCompile string
+}
 ```
 
 Inputs:
+
 - `caps` — the port's `capabilities`.
 - `targetArch` — the port's `target_arch` (may be empty for host-native tools).
-- `triple` — the port's `triple` override, else "".
-- `flavor` — active flavor (arch|debian|alpine).
-- `mode` — `cross` or `native`, already resolved upstream from
-  `use_qemu` + (host vs target) in `resolveBuildOptions`.
+- `triple` — the port's `triple` override, else `""`.
+- `libc` — the package's `ResolvedLibc()` (`glibc` default, or `musl`).
+- `cross` — `true` for a cross build, resolved upstream from `use_qemu` and
+  host-vs-target in `resolveBuildPlan`.
 
 Algorithm, per capability:
-1. Resolve triple: port override → `triples[targetArch]` → if cross and
-   still empty: **error** (`no triple for arch %q`).
-2. Pick block: `mode==cross` → `[cap.cross][flavor]`; else `[cap.native][flavor]`.
-3. If the block is `{ unsupported = "msg" }` → **error** with msg.
-4. If no block for `flavor` → **error** (`capability %q undefined for flavor %q`).
-5. Substitute `{triple}` (from `[triples]`) and `{debarch}` (from
-   `[debarch]`) in each package string; append to `pkgs`. A package
-   string that references `{debarch}` for an arch missing from the
-   `[debarch]` table is a **plan-time error** (`no debarch for arch %q`),
-   same fail-fast rule as the triple.
 
-`crossCompile` = `triples[targetArch] + "-"` when `mode==cross` (unless the
-port set `[build].cross_compile` explicitly). Returned so the build step
-threads it into `CROSS_COMPILE`.
+1. Resolve triple: port override → `triples[libc][targetArch]`. A musl build
+   with a target arch but no triple is a plan-time error.
+2. Pick the `[libc.<libc>.<mode>.<capability>]` cell.
+3. If the cell is `unsupported = "msg"` → error with that message.
+4. If no cell exists → error naming the capability, libc, and mode.
+5. Substitute `{triple}` and `{arch}` in each package string. A referenced
+   token with no value is a plan-time error.
 
-**Fail-fast:** all the error cases above fire at plan time (before any
-chroot work / package download), not mid-`pacman`. That's the key
-correctness win over the shim.
+`CrossCompile` is `""` for native glibc builds, the glibc triple prefix for
+cross glibc builds, and the musl triple prefix for every musl build.
 
-## Manifest changes (`internal/manifest`)
+**Fail-fast:** every error above fires at plan time, before any source
+download or package install.
 
-Add to the `[build]` struct:
-- `Capabilities []string` (`toml:"capabilities"`)
-- `Triple string` (`toml:"triple"`) — per-port override
-- keep `TargetArch` (already added)
-- `CrossCompile` stays (now an override, not the primary source)
+## Manifest fields (`internal/manifest`)
 
-## Migration
+- `[package].libc` — `"glibc"` (default) or `"musl"`.
+- `[build].capabilities` — abstract build requirements.
+- `[build].triple` — per-port triple override.
+- `[build].target_arch` — architecture the artifact targets.
+- `[build].cross_compile` — explicit override, rarely needed.
+- `[build].build_deps` — normal PeacockOS package names, no alias table.
+- `[build].build_dep_packages` — local PeacockOS ports built first and
+  installed into the build root (host tools, or target artifacts when the
+  consuming build runs in the target chroot).
+- `[build].build_dep_sysroot` — local PeacockOS ports built for the target
+  and merged into the cross toolchain's `/usr/<triple>` sysroot. Use it for
+  target libraries a cross build links against (`ncurses`, `openssl`,
+  `zlib`); they never overwrite the host build root's `/usr`.
 
-1. Land `toolchains.toml` + the resolver + manifest fields.
-2. Convert toolchain-needing ports:
-   - `linux-xiaomi-daisy`, `linux-xiaomi-daisy-prp`: drop `cross_compile`
-     + the `gcc-aarch64` reliance; add `capabilities = ["c-toolchain"]`
-     (they already have `target_arch = "aarch64"`).
-   - `linux-samsung-jflte`: `target_arch = "armv7h"`,
-     `capabilities = ["c-toolchain"]`, `triple = "arm-eabi"` (override).
-   - `linux-oppo-a16`: `use_qemu = true` → native; add
-     `capabilities = ["c-toolchain"]`, no triple needed.
-3. Remove the `gcc-<arch>` shim entries from `flavors/*/aliases.toml`
-   once no port references them. The plain renames in `flavors/` stay.
-4. Round-trip + `phase1-verify` all manifests; rebuild a daisy + oppo
-   image to confirm cross and qemu paths both resolve.
+## Migration notes
 
-## Non-goals (this round)
+- Base packages use `libc`; `[package].flavor` is guest/compat metadata and is
+  not read by the base build path.
+- `flavors/*/aliases.toml` build alias tables are retired from the base path.
+  Guest blueprints and native-package selections remain separate.
+- Device kernel ports use `cross-gcc-*` or `musl-cross-*`, never a distro
+  cross package.
+- `build_deps = ["base-devel"]` is not a PeacockOS name; new ports name the
+  actual packages they need. Autotools ports declare `gcc`, `make`, and
+  `gawk`; make-only ports declare `gcc` and `make`; patch users declare
+  `patch`; diff/cmp users declare `diffutils`; Perl users declare `perl`.
+  The `peacock-build` rootfs does not supply them.
 
-- **Feather-as-installer.** When a distro can't provide a toolchain
-  natively (Alpine cross), we mark it `unsupported` and fail fast. A
-  future `provider = "feather:<pkg>"` resolution type is the natural
-  extension but is out of scope.
-- **Replacing `flavors/` renames.** The flat alias table is the right
-  tool for `python→python3`; untouched.
-- **Non-C toolchains.** `[rust-toolchain]` etc. are shape-compatible but
-  not defined until a port needs them.
+## Non-goals
 
-## Open questions
-
-1. Resolver home: extend `internal/builder` or a new `internal/toolchain`
-   package? (Leaning `internal/toolchain` — it's a distinct concern and
-   keeps `builder` from growing.)
-2. `toolchains.toml` location: repo root of peacock-ports (alongside
-   `flavors/`) vs `flavors/toolchains.toml`. (Leaning repo root — it's
-   cross-flavor, not per-flavor.)
-3. Should `capabilities` default to `["c-toolchain"]` for any port that
-   has a `script` + `source` (i.e. compiles something), so most ports
-   don't declare it? Or keep it explicit? (Leaning explicit — implicit
-   toolchain injection is how we got the original mess.)
-4. Validation tool: extend `peacock-ports/tools/phase1-verify.py` (or a
-   new linter) to check every `capabilities` entry resolves for every
-   declared `flavor` × `target_arch`, so a typo fails CI-style locally
-   rather than at build time.
+- **Feather-as-installer.** A missing capability fails fast; it never falls
+  back to a distro package manager.
+- **A second build rootfs per libc.** Both libcs are normal packages in one
+  repository. The shared `peacock-build` rootfs carries ftr, glibc, and POSIX
+  basics; the native `gcc` and optional compilers such as `musl-cross-*` are
+  ordinary build dependencies installed into the sandbox overlay.
+- **Non-C toolchains.** The table shape is generic, but only the capabilities
+  a port needs are defined.

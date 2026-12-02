@@ -162,19 +162,20 @@ func (b *Builder) verifyChecksum(path string, expected string) error {
 
 // BuildPackage downloads and builds a package based on its manifest
 func (b *Builder) BuildPackage(pkg *manifest.Package, targetArch string) (string, error) {
-	if pkg.Build.Source == "" {
+	sourceURL, sourceChecksum := pkg.SourceFor(targetArch)
+	if sourceURL == "" {
 		return "", fmt.Errorf("package %s has no source URL", pkg.Package.Name)
 	}
 
 	// Download Source
-	tarball, err := b.Download(pkg.Build.Source, pkg.Build.Checksum)
+	tarball, err := b.Download(sourceURL, sourceChecksum)
 	if err != nil {
 		return "", fmt.Errorf("failed to download source: %w", err)
 	}
 
 	// Unpack and Build Dir
 	// We append targetArch to build dir to separate builds for different archs
-	buildDir := filepath.Join(b.CacheDir, "build", pkg.Package.Name+"-"+pkg.Package.Version+"-"+targetArch)
+	buildDir := filepath.Join(b.CacheDir, "build", pkg.Package.Name+"-"+pkg.FullVersionFor(targetArch)+"-"+targetArch)
 	if err := os.MkdirAll(buildDir, 0755); err != nil {
 		return "", err
 	}
@@ -209,7 +210,7 @@ func (b *Builder) BuildPackage(pkg *manifest.Package, targetArch string) (string
 		}
 	}
 
-	runner.Logf("Building package %s %s for %s in %s...\n", pkg.Package.Name, pkg.Package.Version, targetArch, buildDir)
+	runner.Logf("Building package %s %s for %s in %s...\n", pkg.Package.Name, pkg.FullVersionFor(targetArch), targetArch, buildDir)
 
 	// 1. Extract Source — but only when this build dir does not already hold
 	// exactly this tarball's contents.
@@ -223,7 +224,7 @@ func (b *Builder) BuildPackage(pkg *manifest.Package, targetArch string) (string
 	// A stamp file records which source the tree came from. Same source ->
 	// reuse the tree (and its .o files); different source, or no stamp, ->
 	// extract as before. Set PEACOCK_FORCE_EXTRACT=1 to force a clean unpack.
-	srcID := pkg.Build.Checksum
+	srcID := sourceChecksum
 	if srcID == "" {
 		// No declared checksum (e.g. a file:// or moving-branch source): fall
 		// back to identity by size + mtime, which is enough to notice a

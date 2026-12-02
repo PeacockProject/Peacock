@@ -41,7 +41,7 @@ func (r *Runner) runInitramfsPhase(
 	}
 
 	busyboxBuildDir := ""
-	busyboxCached := cachedArtifactPath(b.CacheDir, bbPkg.Package.Name, bbPkg.Package.Version, dev.Device.Architecture)
+	busyboxCached := cachedArtifactPath(b.CacheDir, bbPkg.Package.Name, bbPkg.FullVersionFor(dev.Device.Architecture), dev.Device.Architecture)
 	if busyboxCached != "" {
 		extractedDir, err := extractBusyboxFromPackage(busyboxCached, workDir)
 		if err != nil {
@@ -64,7 +64,7 @@ func (r *Runner) runInitramfsPhase(
 	if err := ensureBuildChrootBootstrap(b, bbChrootDir, bbChrootArch); err != nil {
 		return "", fmt.Errorf("error bootstrapping build tools for busybox: %w", err)
 	}
-	bbExtraPaths, err := prepareBuildDepPackages(b, bbPkg, dev.Device.Architecture, bbChrootDir, buildDepChrootRoot)
+	bbExtraPaths, err := prepareBuildDepPackages(b, bbPkg, dev.Device.Architecture, bbChrootArch, bbChrootDir, buildDepChrootRoot)
 	if err != nil {
 		return "", fmt.Errorf("error preparing build dep packages for busybox: %w", err)
 	}
@@ -97,7 +97,7 @@ func (r *Runner) runInitramfsPhase(
 	}
 
 	splashBuildDir := ""
-	splashCached := cachedArtifactPath(b.CacheDir, splashPkg.Package.Name, splashPkg.Package.Version, dev.Device.Architecture)
+	splashCached := cachedArtifactPath(b.CacheDir, splashPkg.Package.Name, splashPkg.FullVersionFor(dev.Device.Architecture), dev.Device.Architecture)
 	if splashCached != "" {
 		tmpExtract, err := os.MkdirTemp("", "peacock-splash-extract-")
 		if err == nil {
@@ -127,7 +127,7 @@ func (r *Runner) runInitramfsPhase(
 	if err := ensureBuildChrootBootstrap(b, splashChrootDir, splashChrootArch); err != nil {
 		return "", fmt.Errorf("error bootstrapping build tools for peacock-splash: %w", err)
 	}
-	splashExtraPaths, err := prepareBuildDepPackages(b, splashPkg, dev.Device.Architecture, splashChrootDir, buildDepChrootRoot)
+	splashExtraPaths, err := prepareBuildDepPackages(b, splashPkg, dev.Device.Architecture, splashChrootArch, splashChrootDir, buildDepChrootRoot)
 	if err != nil {
 		return "", fmt.Errorf("error preparing build dep packages for peacock-splash: %w", err)
 	}

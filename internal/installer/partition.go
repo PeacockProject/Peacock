@@ -137,9 +137,10 @@ func CreateLayout(ctx context.Context, disk string, layout Layout) error {
 //
 // Purely syntactic (no lsblk), so it also works for a node that doesn't exist
 // yet and stays usable in unit tests:
-//   /dev/sda3 -> true    /dev/sda        -> false
-//   /dev/nvme0n1p2 -> true    /dev/nvme0n1 -> false
-//   /dev/mmcblk0p1 -> true    /dev/mmcblk0 -> false
+//
+//	/dev/sda3 -> true    /dev/sda        -> false
+//	/dev/nvme0n1p2 -> true    /dev/nvme0n1 -> false
+//	/dev/mmcblk0p1 -> true    /dev/mmcblk0 -> false
 func looksLikePartition(node string) bool {
 	if !strings.HasPrefix(node, "/dev/") {
 		return false

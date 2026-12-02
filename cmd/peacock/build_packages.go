@@ -31,7 +31,40 @@ var (
 	buildPackagesWithDeps     bool
 	buildPackagesRebuild      bool
 	buildPackagesBisect       string
+
+	buildPackagesSandbox        bool
+	buildPackagesSandboxRootfs  string
+	buildPackagesSandboxWork    string
+	buildPackagesSandboxNetwork bool
+
+	buildPackagesHostBuild bool
+	buildPackagesSeedRoot  string
 )
+
+// validateHostBuildRequest enforces the operator-only contract for the
+// one-time bootstrap publication. The worker and CI must never reach this
+// path; it runs recipes directly on the host and only makes sense on the
+// maintainer's native bootstrap host.
+func validateHostBuildRequest(seedRoot, targetArch string) error {
+	if os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != "" || os.Getenv("GITLAB_CI") != "" {
+		return fmt.Errorf("--host-build is operator-only and is rejected in CI")
+	}
+	if os.Getenv("PEACOCK_WORKER") != "" || os.Getenv("PEACOCK_BUILD_WORKER") != "" {
+		return fmt.Errorf("--host-build is operator-only and is rejected under the worker")
+	}
+	if strings.TrimSpace(seedRoot) == "" {
+		return fmt.Errorf("--host-build requires --seed-root")
+	}
+	fi, err := os.Stat(seedRoot)
+	if err != nil || !fi.IsDir() {
+		return fmt.Errorf("--seed-root %s is not a directory", seedRoot)
+	}
+	if targetArch != "" && targetArch != builder.HostArchString() {
+		return fmt.Errorf("--host-build is native only: target %s on host %s (bootstrap on a native %s host)",
+			targetArch, builder.HostArchString(), targetArch)
+	}
+	return nil
+}
 
 func normalizeDepName(dep string) string {
 	dep = strings.TrimSpace(dep)
@@ -169,6 +202,38 @@ var buildPackagesCmd = &cobra.Command{
 		// the build-packages flow.
 		viper.Set(config.KeyFlavor, flavor)
 
+		if buildPackagesHostBuild {
+			if buildPackagesSandbox {
+				return fmt.Errorf("--host-build and --sandbox are mutually exclusive")
+			}
+			if flavor != "arch" {
+				return fmt.Errorf("--host-build does not use a distro flavor, got %q", flavor)
+			}
+			if err := validateHostBuildRequest(buildPackagesSeedRoot, buildPackagesArch); err != nil {
+				return err
+			}
+			pipeline.SetSandboxConfig(nil)
+			pipeline.SetHostBuildConfig(&pipeline.HostBuildConfig{
+				Enabled:  true,
+				SeedRoot: buildPackagesSeedRoot,
+				WorkDir:  workDir,
+			})
+			fmt.Printf("Host-build mode (operator bootstrap): seed %s\n", buildPackagesSeedRoot)
+		} else {
+			pipeline.SetHostBuildConfig(nil)
+			if buildPackagesSandbox {
+				pipeline.SetSandboxConfig(&pipeline.SandboxConfig{
+					Enabled: true,
+					Rootfs:  buildPackagesSandboxRootfs,
+					WorkDir: buildPackagesSandboxWork,
+					Network: buildPackagesSandboxNetwork,
+				})
+				fmt.Println("Sandbox mode: bwrap + normalized rootfs (no chroot, no sudo)")
+			} else {
+				pipeline.SetSandboxConfig(nil)
+			}
+		}
+
 		logDir := filepath.Join(workDir, "logs")
 		if err := os.MkdirAll(logDir, 0755); err == nil {
 			logPath := filepath.Join(logDir, fmt.Sprintf("build-packages-%s.log", time.Now().Format("20060102-150405")))
@@ -190,6 +255,11 @@ var buildPackagesCmd = &cobra.Command{
 				return fmt.Errorf("failed loading device manifest %s: %w", devPath, err)
 			}
 			targetArch = dev.Device.Architecture
+		}
+		if buildPackagesHostBuild {
+			if err := validateHostBuildRequest(buildPackagesSeedRoot, targetArch); err != nil {
+				return err
+			}
 		}
 
 		if flavor != "arch" {
@@ -281,4 +351,10 @@ func init() {
 	buildPackagesCmd.Flags().StringVar(&buildPackagesCrossCompile, "cross-compile", "", "Cross compiler prefix (e.g. arm-none-eabi-)")
 	buildPackagesCmd.Flags().StringVar(&buildPackagesFlavor, "flavor", "arch", "Base-distro flavor: arch|debian|alpine")
 	buildPackagesCmd.Flags().StringVar(&buildPackagesBisect, "bisect", "", "Bisect-mode: walk the named port's local dep tree from leaves up, pausing interactively on the first failure")
+	buildPackagesCmd.Flags().BoolVar(&buildPackagesSandbox, "sandbox", false, "Build inside an unprivileged bwrap sandbox using a normalized rootfs (no chroot/sudo)")
+	buildPackagesCmd.Flags().StringVar(&buildPackagesSandboxRootfs, "sandbox-rootfs", "", "Rootfs artifact dir or normalized tree (default <work>/rootfs/<arch>)")
+	buildPackagesCmd.Flags().StringVar(&buildPackagesSandboxWork, "sandbox-work", "", "Host work dir for sandbox build dirs (default: the Peacock work dir)")
+	buildPackagesCmd.Flags().BoolVar(&buildPackagesSandboxNetwork, "sandbox-network", true, "Keep host networking inside the sandbox (needed for dependency downloads)")
+	buildPackagesCmd.Flags().BoolVar(&buildPackagesHostBuild, "host-build", false, "Operator-only native bootstrap build against --seed-root (no sandbox, chroot, sudo, or package manager)")
+	buildPackagesCmd.Flags().StringVar(&buildPackagesSeedRoot, "seed-root", "", "PeacockOS seed/sysroot tree for --host-build")
 }

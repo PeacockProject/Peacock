@@ -40,9 +40,9 @@ func TestExtractKernelFromPackage(t *testing.T) {
 	t.Run("zImage + dtb extracts", func(t *testing.T) {
 		dir := t.TempDir()
 		fea := buildFeather(t, dir, "ok", map[string]string{
-			"files/boot/zImage":             "ZIMG",
+			"files/boot/zImage":              "ZIMG",
 			"files/boot/dtbs/qcom/board.dtb": "DTB",
-			"files/boot/config":             "CONFIG",
+			"files/boot/config":              "CONFIG",
 		})
 		dest, err := extractKernelFromPackage(fea, filepath.Join(dir, "work"))
 		if err != nil {
@@ -59,7 +59,7 @@ func TestExtractKernelFromPackage(t *testing.T) {
 	t.Run("dtbs/ present but no .dtb is rejected (the brick guard)", func(t *testing.T) {
 		dir := t.TempDir()
 		fea := buildFeather(t, dir, "nodtb", map[string]string{
-			"files/boot/zImage":         "ZIMG",
+			"files/boot/zImage":          "ZIMG",
 			"files/boot/dtbs/README.txt": "no device tree here",
 		})
 		_, err := extractKernelFromPackage(fea, filepath.Join(dir, "work"))

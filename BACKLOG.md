@@ -74,6 +74,18 @@ file; leaving them here so it's clear what's underway vs. what's still untouched
 
 ## Untouched
 
+### Build environment
+
+- [ ] Persistent ftr package cache, comparable to `apk`/`pacman`. `ftr`
+      currently downloads each `.feather` to `/tmp/feather-fetch-*` and
+      unlinks it, so rootfs assembly and repeated sandbox builds re-download
+      the same packages. Add a content-addressed cache keyed by sha256
+      (atomic writes, no trust shortcut — signature and sha256 are still
+      verified), exclude it from the rootfs tree digest, and wire it into
+      `rootfs build` and the sandbox `build_deps` install path. A warm cache
+      should make both rootfs refreshes and repeated builds fast without
+      changing the package-set or trust model.
+
 ### PeacockBuilder Wails app (phase 5+ follow-ups)
 
 Phases 0–4 + bindings landed (`8409ffc`..`0df0cfe`). 9.8 MB Wails binary builds

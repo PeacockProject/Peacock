@@ -4,7 +4,7 @@ Status: **proposed** (spec for review; no code yet)
 Scope: `feather` (install/repo), `Peacock` (PackageArtifact + consumption),
 `PRP`, and every port indirectly
 Supersedes: pacman-style `.pkg.tar.gz` build outputs + the build-dir /
-cache walking that PRP and build-deps rely on
+cache walking that PRP and build-dependency staging rely on
 
 ## Motivation
 
@@ -77,7 +77,7 @@ store we just built), instead of `.pkg.tar.gz`:
 
 Replace the three hand-rolled paths with `ftr install`:
 
-- **Build-deps** (`build_dep_packages`): instead of `tar -xzf` into a
+- **Build dependencies** (`build_dep_packages`): instead of `tar -xzf` into a
   prefix + `findPaths` + PATH/LD wiring, run
   `ftr install <pkg>.feather --root <build-chroot>` (or `ftr install
   <name>` against the local `packages/<arch>/` repo). The toolchain/tool
@@ -113,13 +113,14 @@ Once consumers `ftr install` (above), nothing reads the build tree after
 it's packaged. So `BuildPackageInChroot` removes
 `build-chroot/<arch>/build/<pkg>-<ver>-<arch>/` right after
 `PackageArtifact` succeeds. Gated strictly on the consumption switch —
-deleting earlier breaks PRP + build-deps today.
+deleting earlier breaks PRP + build-dependency staging today.
 
 ## Repo index
 
 Generate `packages/<arch>/index.toml` after a build (name, version, arch,
 archive filename, sha256, deps/provides) so `ftr sync` + `ftr install
-<name>` work. Build-deps can also install by direct path and skip sync.
+<name>` work. Build dependencies can also install by direct path and skip
+sync.
 
 ## Migration phases
 
@@ -128,7 +129,7 @@ archive filename, sha256, deps/provides) so `ftr sync` + `ftr install
 2. **Peacock**: `PackageArtifact` emits `.feather`; `manifest.toml`
    writer; `cachedArtifactPath`/`FindCachedPackageArtifact` →`.feather`.
 3. **Repo index** generation for `packages/<arch>/`.
-4. **Consumption**: build-deps + PRP switch to `ftr install`; retire
+4. **Consumption**: build-dependency staging + PRP switch to `ftr install`; retire
    `findPaths`/`resolve_kernel_image` cache-walking.
 5. **#2**: delete build dirs after packaging.
 6. Drop the `.pkg.tar.gz` path + the PRP `common.sh` cache globs.

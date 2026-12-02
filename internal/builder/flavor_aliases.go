@@ -13,9 +13,13 @@ import (
 	"peacock/internal/runner"
 )
 
+// Package-name alias tables are guest-producer metadata. The PeacockOS base
+// build path resolves build_deps directly and selects toolchains by libc;
+// only the legacy apt/apk guest producers still read flavors/*/aliases.toml.
+//
 // FlavorAliasesRoot overrides the search root for per-flavor alias
 // tables. Empty (the default) means "look under ./peacock-ports". Tests
-// flip this to point at a hermetic testdata directory; the build path
+// flip this to point at a hermetic testdata directory; the base build path
 // never sets it.
 var FlavorAliasesRoot = ""
 
@@ -107,6 +111,10 @@ func loadFlavorAliases(flavor string) *aliasTables {
 // [aliases] table. Entries with no alias pass through unchanged. flavor =
 // "" is treated as "arch" to keep existing call sites that don't yet
 // pass a flavor working.
+//
+// The base build path no longer calls this: it passes PeacockOS package
+// names straight to ftr/the build environment. Guest apt/apk producers
+// still use it.
 func ResolveBuildDeps(deps []string, flavor string) []string {
 	if len(deps) == 0 {
 		return deps

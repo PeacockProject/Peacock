@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"peacock/internal/builder"
 	"peacock/internal/manifest"
+	"peacock/internal/rootfs"
 	"peacock/internal/runner"
 )
 
@@ -216,7 +218,7 @@ func TestDiscoverKernelDTB(t *testing.T) {
 
 func TestCachedArtifactPath(t *testing.T) {
 	t.Run("miss returns empty", func(t *testing.T) {
-		if got := cachedArtifactPath(t.TempDir(), "foo", "1.0", "x86_64"); got != "" {
+		if got := cachedArtifactPath(t.TempDir(), "foo", "1.0-1", "x86_64"); got != "" {
 			t.Fatalf("cachedArtifactPath = %q, want \"\"", got)
 		}
 	})
@@ -230,7 +232,7 @@ func TestCachedArtifactPath(t *testing.T) {
 		dir := t.TempDir()
 		want := filepath.Join(pkgArch(dir, "x86_64"), "foo-1.0-1-x86_64.feather")
 		touch(t, want)
-		if got := cachedArtifactPath(dir, "foo", "1.0", "x86_64"); got != want {
+		if got := cachedArtifactPath(dir, "foo", "1.0-1", "x86_64"); got != want {
 			t.Fatalf("cachedArtifactPath = %q, want %q", got, want)
 		}
 	})
@@ -241,7 +243,7 @@ func TestCachedArtifactPath(t *testing.T) {
 		plain := filepath.Join(pkgArch(dir, "armv7"), "foo-1.0-1-armv7.feather")
 		touch(t, want)
 		touch(t, plain)
-		if got := cachedArtifactPath(dir, "foo", "1.0", "armv7"); got != want {
+		if got := cachedArtifactPath(dir, "foo", "1.0-1", "armv7"); got != want {
 			t.Fatalf("cachedArtifactPath = %q, want %q", got, want)
 		}
 	})
@@ -250,7 +252,7 @@ func TestCachedArtifactPath(t *testing.T) {
 		dir := t.TempDir()
 		want := filepath.Join(pkgArch(dir, "armv7"), "foo-1.0-1-armv7.feather")
 		touch(t, want)
-		if got := cachedArtifactPath(dir, "foo", "1.0", "armv7"); got != want {
+		if got := cachedArtifactPath(dir, "foo", "1.0-1", "armv7"); got != want {
 			t.Fatalf("cachedArtifactPath = %q, want %q", got, want)
 		}
 	})
@@ -498,6 +500,350 @@ func TestResolveBuildOptions(t *testing.T) {
 			t.Fatalf("chrootArch = %q, want host %q", chrootArch, host)
 		}
 	})
+}
+
+func TestBuildDepArch(t *testing.T) {
+	newPkg := func(mutate func(*manifest.Package)) *manifest.Package {
+		var p manifest.Package
+		p.Package.Name = "dep"
+		if mutate != nil {
+			mutate(&p)
+		}
+		return &p
+	}
+
+	cases := []struct {
+		name                string
+		pkg                 *manifest.Package
+		consumingArch       string
+		consumingChrootArch string
+		wantArch            string
+		wantFollow          bool
+	}{
+		{
+			name: "explicit target_arch wins",
+			pkg: newPkg(func(p *manifest.Package) {
+				p.Build.TargetArch = "aarch64"
+				p.Build.Capabilities = []string{"c-toolchain"}
+			}),
+			consumingArch: "armv7", consumingChrootArch: "x86_64",
+			wantArch: "aarch64", wantFollow: false,
+		},
+		{
+			name:          "device artifact follows target in a cross build",
+			pkg:           newPkg(func(p *manifest.Package) { p.Build.Capabilities = []string{"c-toolchain"} }),
+			consumingArch: "aarch64", consumingChrootArch: "x86_64",
+			wantArch: "aarch64", wantFollow: true,
+		},
+		{
+			name:          "host tool follows the cross build chroot",
+			pkg:           newPkg(nil),
+			consumingArch: "aarch64", consumingChrootArch: "x86_64",
+			wantArch: "x86_64", wantFollow: false,
+		},
+		{
+			name:          "host tool follows the qemu build chroot",
+			pkg:           newPkg(nil),
+			consumingArch: "aarch64", consumingChrootArch: "aarch64",
+			wantArch: "aarch64", wantFollow: false,
+		},
+		{
+			name:          "missing consuming arch falls back to the build chroot",
+			pkg:           newPkg(nil),
+			consumingArch: "", consumingChrootArch: "x86_64",
+			wantArch: "x86_64", wantFollow: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotArch, gotFollow := buildDepArch(tc.pkg, tc.consumingArch, tc.consumingChrootArch)
+			if gotArch != tc.wantArch || gotFollow != tc.wantFollow {
+				t.Fatalf("buildDepArch = (%q, %v), want (%q, %v)", gotArch, gotFollow, tc.wantArch, tc.wantFollow)
+			}
+		})
+	}
+}
+
+func TestBuildDepChrootFor(t *testing.T) {
+	host := builder.HostArchString()
+	foreign := "aarch64"
+	if host == "aarch64" {
+		foreign = "x86_64"
+	}
+	const targetRoot = "/work/build-chroot/target"
+	const depRoot = "/work/build-dep-chroot/host"
+
+	t.Run("host-arch dep uses the persistent build-dep chroot", func(t *testing.T) {
+		got, err := buildDepChrootFor("bash", host, host, targetRoot, depRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != depRoot {
+			t.Fatalf("buildDepChrootFor = %q, want %q", got, depRoot)
+		}
+	})
+
+	t.Run("foreign dep uses the consuming target chroot", func(t *testing.T) {
+		got, err := buildDepChrootFor("util-linux", foreign, foreign, targetRoot, depRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != targetRoot {
+			t.Fatalf("buildDepChrootFor = %q, want %q", got, targetRoot)
+		}
+	})
+
+	t.Run("foreign dep in a host-chroot build fails loudly", func(t *testing.T) {
+		if _, err := buildDepChrootFor("libnl", foreign, host, targetRoot, depRoot); err == nil {
+			t.Fatal("buildDepChrootFor = nil error, want mismatch error")
+		}
+	})
+}
+
+// writeRootfsArtifact writes a minimal rootfs.toml with the given arch. The
+// tree itself is not needed: rootfs resolution only reads the manifest.
+func writeRootfsArtifact(t *testing.T, dir, arch string) {
+	t.Helper()
+	m := &rootfs.Manifest{}
+	m.Rootfs.Name = "peacock-build-" + arch
+	m.Rootfs.Arch = arch
+	m.Rootfs.Version = "test"
+	m.Rootfs.SHA256 = strings.Repeat("a", 64)
+	if err := m.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSandboxOptionsWorkDir(t *testing.T) {
+	opts := sandboxOptions(&SandboxConfig{}, "/work", "/rootfs")
+	if opts.WorkDir != "/work" || opts.Rootfs != "/rootfs" {
+		t.Fatalf("options = %+v, want work dir default and rootfs", opts)
+	}
+
+	opts = sandboxOptions(&SandboxConfig{
+		WorkDir: "/other",
+		Network: true,
+		Env:     map[string]string{"FOO": "bar"},
+	}, "/work", "/rootfs")
+	if opts.WorkDir != "/other" || !opts.Network || opts.Env["FOO"] != "bar" {
+		t.Fatalf("options = %+v, want explicit work dir, network, env", opts)
+	}
+}
+
+func TestSandboxRootfsFor(t *testing.T) {
+	work := t.TempDir()
+
+	t.Run("empty config uses the per-arch layout", func(t *testing.T) {
+		got, err := sandboxRootfsFor(&SandboxConfig{}, work, "aarch64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(work, "rootfs", "aarch64")
+		if got != want {
+			t.Fatalf("sandboxRootfsFor = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("explicit artifact matching the arch is reused", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "aarch64")
+		writeRootfsArtifact(t, dir, "aarch64")
+		got, err := sandboxRootfsFor(&SandboxConfig{Rootfs: dir}, work, "aarch64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != dir {
+			t.Fatalf("sandboxRootfsFor = %q, want %q", got, dir)
+		}
+	})
+
+	t.Run("cross dependency resolves the sibling arch artifact", func(t *testing.T) {
+		parent := t.TempDir()
+		consumer := filepath.Join(parent, "aarch64")
+		dependency := filepath.Join(parent, "x86_64")
+		writeRootfsArtifact(t, consumer, "aarch64")
+		writeRootfsArtifact(t, dependency, "x86_64")
+		got, err := sandboxRootfsFor(&SandboxConfig{Rootfs: consumer}, work, "x86_64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != dependency {
+			t.Fatalf("sandboxRootfsFor = %q, want %q", got, dependency)
+		}
+	})
+
+	t.Run("missing sibling arch artifact fails loudly", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "aarch64")
+		writeRootfsArtifact(t, dir, "aarch64")
+		if _, err := sandboxRootfsFor(&SandboxConfig{Rootfs: dir}, work, "x86_64"); err == nil {
+			t.Fatal("sandboxRootfsFor = nil error, want missing-sibling error")
+		}
+	})
+
+	t.Run("bare tree has no arch and is used as given", func(t *testing.T) {
+		tree := t.TempDir()
+		got, err := sandboxRootfsFor(&SandboxConfig{Rootfs: tree}, work, "x86_64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tree {
+			t.Fatalf("sandboxRootfsFor = %q, want %q", got, tree)
+		}
+	})
+}
+
+func TestResolveBuildDepManifest(t *testing.T) {
+	oldRoot := portsRoot
+	t.Cleanup(func() { portsRoot = oldRoot })
+	portsRoot = t.TempDir()
+
+	writePort := func(t *testing.T, category, name, body string) {
+		t.Helper()
+		path := filepath.Join(portsRoot, category, name, "package.toml")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writePort(t, "base", "libfoo", "[package]\nname = \"libfoo\"\nversion = \"1.0\"\n[build]\ntype = \"raw\"\n")
+	writePort(t, "device", "linux-demo", "[package]\nname = \"linux-demo\"\nversion = \"1.0\"\n[build]\ntype = \"raw\"\nprp_kernel_config = \"config\"\n")
+	writePort(t, "base", "plain-kernel", "[package]\nname = \"plain-kernel\"\nversion = \"1.0\"\n[build]\ntype = \"raw\"\n")
+
+	t.Run("direct port", func(t *testing.T) {
+		pm, err := resolveBuildDepManifest("libfoo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pm.Package.Name != "libfoo" {
+			t.Fatalf("resolved %q, want libfoo", pm.Package.Name)
+		}
+	})
+
+	t.Run("prp subpackage resolves its parent", func(t *testing.T) {
+		pm, err := resolveBuildDepManifest("linux-demo-prp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pm.Package.Name != "linux-demo" {
+			t.Fatalf("resolved %q, want linux-demo", pm.Package.Name)
+		}
+	})
+
+	t.Run("prp subpackage without a prp parent fails", func(t *testing.T) {
+		if _, err := resolveBuildDepManifest("plain-kernel-prp"); err == nil {
+			t.Fatal("resolveBuildDepManifest = nil error, want no-prp error")
+		}
+	})
+
+	t.Run("unknown dep fails", func(t *testing.T) {
+		if _, err := resolveBuildDepManifest("nope"); err == nil {
+			t.Fatal("resolveBuildDepManifest = nil error, want not-found error")
+		}
+	})
+}
+
+func TestPrepareSandboxBuildDepsUsesCachedArtifact(t *testing.T) {
+	oldRoot := portsRoot
+	t.Cleanup(func() { portsRoot = oldRoot })
+	portsRoot = t.TempDir()
+
+	portDir := filepath.Join(portsRoot, "base", "libfoo")
+	if err := os.MkdirAll(portDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	port := "[package]\nname = \"libfoo\"\nversion = \"1.0\"\n[build]\ntype = \"raw\"\ncapabilities = [\"c-toolchain\"]\n"
+	if err := os.WriteFile(filepath.Join(portDir, "package.toml"), []byte(port), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := t.TempDir()
+	artifact := filepath.Join(packagesStoreDir(cache), "aarch64", "libfoo-1.0-1-aarch64.feather")
+	touch(t, artifact)
+
+	var pkg manifest.Package
+	pkg.Package.Name = "consumer"
+	pkg.Build.BuildDepPackages = []string{"libfoo"}
+
+	extra, err := prepareSandboxBuildDeps(&builder.Builder{CacheDir: cache}, &SandboxConfig{},
+		&pkg, "aarch64", "aarch64", t.TempDir(), map[string]bool{"consumer": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(extra.Artifacts) != 1 || extra.Artifacts[0] != artifact {
+		t.Fatalf("Artifacts = %v, want [%s]", extra.Artifacts, artifact)
+	}
+	wantBin := []string{"/usr/bin", "/usr/sbin"}
+	if !reflect.DeepEqual(extra.Bin, wantBin) {
+		t.Fatalf("Bin = %v, want %v", extra.Bin, wantBin)
+	}
+	if !reflect.DeepEqual(extra.Lib, []string{"/usr/lib", "/usr/lib64"}) {
+		t.Fatalf("Lib = %v, want [/usr/lib /usr/lib64]", extra.Lib)
+	}
+}
+
+func TestPrepareSandboxSysrootDepsUsesCachedArtifact(t *testing.T) {
+	oldRoot := portsRoot
+	t.Cleanup(func() { portsRoot = oldRoot })
+	portsRoot = t.TempDir()
+
+	portDir := filepath.Join(portsRoot, "base", "libfoo")
+	if err := os.MkdirAll(portDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	port := "[package]\nname = \"libfoo\"\nversion = \"1.0\"\n[build]\ntype = \"raw\"\ncapabilities = [\"c-toolchain\"]\n"
+	if err := os.WriteFile(filepath.Join(portDir, "package.toml"), []byte(port), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := t.TempDir()
+	artifact := filepath.Join(packagesStoreDir(cache), "aarch64", "libfoo-1.0-1-aarch64.feather")
+	touch(t, artifact)
+
+	var pkg manifest.Package
+	pkg.Package.Name = "consumer"
+	pkg.Build.BuildDepSysroot = []string{"libfoo"}
+
+	got, err := prepareSandboxSysrootDeps(&builder.Builder{CacheDir: cache}, &SandboxConfig{},
+		&pkg, "aarch64", "x86_64", t.TempDir(), map[string]bool{"consumer": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != artifact {
+		t.Fatalf("artifacts = %v, want [%s]", got, artifact)
+	}
+}
+
+func TestPrepareSandboxBuildDepsRejectsCycle(t *testing.T) {
+	oldRoot := portsRoot
+	t.Cleanup(func() { portsRoot = oldRoot })
+	portsRoot = t.TempDir()
+
+	for _, name := range []string{"a", "b"} {
+		dir := filepath.Join(portsRoot, "base", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		other := "b"
+		if name == "b" {
+			other = "a"
+		}
+		body := fmt.Sprintf("[package]\nname = %q\nversion = \"1.0\"\n[build]\ntype = \"raw\"\nbuild_dep_packages = [%q]\n", name, other)
+		if err := os.WriteFile(filepath.Join(dir, "package.toml"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var a manifest.Package
+	a.Package.Name = "a"
+	a.Build.BuildDepPackages = []string{"b"}
+
+	_, err := prepareSandboxBuildDeps(&builder.Builder{CacheDir: t.TempDir()}, &SandboxConfig{},
+		&a, "aarch64", "aarch64", t.TempDir(), map[string]bool{"a": true})
+	if err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("prepareSandboxBuildDeps error = %v, want dependency cycle", err)
+	}
 }
 
 func TestMountPointsUnder(t *testing.T) {

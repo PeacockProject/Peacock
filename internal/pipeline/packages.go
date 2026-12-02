@@ -81,7 +81,7 @@ func (r *Runner) runPackageOrchestration(
 			return fmt.Errorf("error resolving build options for %s: %w", dep, err)
 		}
 		buildChrootDir := filepath.Join(workDir, "build-chroot", depChrootArch)
-		buildDirHint := filepath.Join(buildChrootDir, "build", fmt.Sprintf("%s-%s-%s", depPkg.Package.Name, depPkg.Package.Version, dev.Device.Architecture))
+		buildDirHint := filepath.Join(buildChrootDir, "build", fmt.Sprintf("%s-%s-%s", depPkg.Package.Name, depPkg.FullVersionFor(dev.Device.Architecture), dev.Device.Architecture))
 
 		if artifactPath := FindCachedPackageArtifact(b, depPkg, dev.Device.Architecture); artifactPath != "" {
 			runner.Logf("Using cached package %s at %s\n", dep, artifactPath)

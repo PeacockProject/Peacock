@@ -5,6 +5,9 @@ package builder
 // the host build cache. Split off chroot_build.go to keep the build-deps
 // machinery separate from the package-build entry point. Shared helpers
 // (copyFileWithSudo, etc.) still live in chroot_build.go.
+//
+// Deprecated: this is the legacy privileged environment. Phase 4 removes
+// it from the base build path in favor of ftr inside the shared rootfs.
 
 import (
 	"fmt"

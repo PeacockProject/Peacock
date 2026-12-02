@@ -324,8 +324,8 @@ func cachedArtifactPath(cacheDir, name, version, arch string) string {
 	// .feather packages in the per-arch store (packages/<arch>/...),
 	// arch-name alt dir for back-compat with raw arch naming.
 	candidates := []string{
-		filepath.Join(archDir, fmt.Sprintf("%s-%s-1-%s.feather", name, version, pacArch)),
-		filepath.Join(packagesStoreDir(cacheDir), arch, fmt.Sprintf("%s-%s-1-%s.feather", name, version, arch)),
+		filepath.Join(archDir, fmt.Sprintf("%s-%s-%s.feather", name, version, pacArch)),
+		filepath.Join(packagesStoreDir(cacheDir), arch, fmt.Sprintf("%s-%s-%s.feather", name, version, arch)),
 	}
 	for _, path := range candidates {
 		if _, err := os.Stat(path); err == nil {
@@ -450,10 +450,11 @@ func findPaths(root string, names map[string]struct{}) ([]string, error) {
 }
 
 type preparedBuildDeps struct {
-	Bin []string
-	Inc []string
-	Lib []string
-	LD  []string
+	Bin       []string
+	Inc       []string
+	Lib       []string
+	LD        []string
+	Artifacts []string
 }
 
 func boolPtr(v bool) *bool {
@@ -495,11 +496,11 @@ func LocalPackageManifestPath(name string) (string, bool) {
 
 // FindCachedPackageArtifact returns the path to a cached .feather package
 // for pkg+arch, or "" when none is present. The per-arch package store
-// (packages/<arch>/<name>-<ver>-1-<arch>.feather) encodes name, version,
-// and arch in the path, so a hit is already the right package — no need
-// to crack the archive open to re-check.
+// (packages/<arch>/<name>-<version>-<pkgrel>-<arch>.feather) encodes name,
+// version, and arch in the path, so a hit is already the right package —
+// no need to crack the archive open to re-check.
 func FindCachedPackageArtifact(b *builder.Builder, pkg *manifest.Package, targetArch string) string {
-	return cachedArtifactPath(b.CacheDir, pkg.Package.Name, pkg.Package.Version, targetArch)
+	return cachedArtifactPath(b.CacheDir, pkg.Package.Name, pkg.FullVersionFor(targetArch), targetArch)
 }
 
 // locatePeacockMkinitfs returns the absolute path to the peacock-mkinitfs
@@ -555,7 +556,7 @@ func buildPortForInitramfs(b *builder.Builder, name, targetArch, workDir, useQem
 		return "", fmt.Errorf("resolving build options for %s: %w", name, err)
 	}
 	buildChrootDir := filepath.Join(workDir, "build-chroot", chrootArch)
-	buildDirHint := filepath.Join(buildChrootDir, "build", fmt.Sprintf("%s-%s-%s", pkg.Package.Name, pkg.Package.Version, targetArch))
+	buildDirHint := filepath.Join(buildChrootDir, "build", fmt.Sprintf("%s-%s-%s", pkg.Package.Name, pkg.FullVersionFor(targetArch), targetArch))
 
 	artifactPath := FindCachedPackageArtifact(b, pkg, targetArch)
 	if artifactPath != "" && fileExists(buildDirHint) {
@@ -586,17 +587,70 @@ func buildPortForInitramfs(b *builder.Builder, name, targetArch, workDir, useQem
 	return buildDir, nil
 }
 
-// BuildPackageInChrootStep performs the full chroot-build pipeline for a single
-// package: resolve build options, ensure+bootstrap a build chroot for the right
-// arch, stage build_dep_packages into it, run the build, and emit the final
-// .pkg.tar.gz. It does NOT consult the artifact cache — callers that want to
-// skip rebuilds should check FindCachedPackageArtifact first. Returns the
-// in-chroot build directory and the produced artifact path.
+// BuildPackageInChrootStep performs the full package-build pipeline for a single
+// package: resolve build options, prepare a build environment for the right
+// arch, stage build_dep_packages, run the build, and emit the final .feather.
+// In sandbox mode each local dependency is built recursively in its own
+// sandbox and overlaid onto the consumer; otherwise the legacy chroot path is
+// used. It does NOT consult the artifact cache — callers that want to skip
+// rebuilds should check FindCachedPackageArtifact first. Returns the build
+// directory and the produced artifact path.
 func BuildPackageInChrootStep(b *builder.Builder, pkg *manifest.Package, targetArch, workDir, useQemuFlag, crossCompileFlag string) (string, string, error) {
 	opts, chrootArch, err := resolveBuildOptions(pkg, targetArch, useQemuFlag, crossCompileFlag)
 	if err != nil {
 		return "", "", fmt.Errorf("resolving build options: %w", err)
 	}
+
+	if hb := HostBuild(); hb != nil && hb.Enabled {
+		if cfg := Sandbox(); cfg != nil && cfg.Enabled {
+			return "", "", fmt.Errorf("host-build and sandbox modes are mutually exclusive")
+		}
+		buildDir, err := b.BuildPackageOnHost(pkg, targetArch, opts, builder.HostOptions{
+			WorkDir:  hostBuildWorkDir(hb, workDir),
+			SeedRoot: hb.SeedRoot,
+		})
+		if err != nil {
+			return "", "", fmt.Errorf("host build: %w", err)
+		}
+		return finishPackageBuild(b, pkg, targetArch, buildDir)
+	}
+
+	if cfg := Sandbox(); cfg != nil && cfg.Enabled {
+		sbWork := sandboxWorkDir(cfg, workDir)
+		extra, err := prepareSandboxBuildDeps(b, cfg, pkg, targetArch, chrootArch, sbWork, map[string]bool{
+			pkg.Package.Name: true,
+		})
+		if err != nil {
+			return "", "", fmt.Errorf("preparing build_dep_packages: %w", err)
+		}
+		opts.ExtraPath = extra.Bin
+		opts.ExtraInclude = extra.Inc
+		opts.ExtraLib = extra.Lib
+		opts.ExtraLdLib = extra.LD
+
+		sysrootInstalls, err := prepareSandboxSysrootDeps(b, cfg, pkg, targetArch, chrootArch, sbWork, map[string]bool{
+			pkg.Package.Name: true,
+		})
+		if err != nil {
+			return "", "", fmt.Errorf("preparing build_dep_sysroot: %w", err)
+		}
+
+		rootfsPath, err := sandboxRootfsFor(cfg, sbWork, chrootArch)
+		if err != nil {
+			return "", "", err
+		}
+		sb := sandboxOptions(cfg, workDir, rootfsPath)
+		sb.ExtraInstalls = extra.Artifacts
+		sb.SysrootInstalls = sysrootInstalls
+		sb.BuildDepsStaged = true
+
+		buildDir, err := b.BuildPackageInSandbox(pkg, targetArch, opts, sb)
+		if err != nil {
+			return "", "", fmt.Errorf("building package in sandbox: %w", err)
+		}
+		return finishPackageBuild(b, pkg, targetArch, buildDir)
+	}
+
 	buildChrootDir := filepath.Join(workDir, "build-chroot", chrootArch)
 	buildDepChrootRoot := filepath.Join(workDir, "build-dep-chroot", builder.HostArchString())
 	useQemu := opts.UseQemu != nil && *opts.UseQemu
@@ -607,7 +661,7 @@ func BuildPackageInChrootStep(b *builder.Builder, pkg *manifest.Package, targetA
 	if err := ensureBuildChrootBootstrap(b, buildChrootDir, chrootArch); err != nil {
 		return "", "", fmt.Errorf("bootstrapping build chroot: %w", err)
 	}
-	extraPaths, err := prepareBuildDepPackages(b, pkg, targetArch, buildChrootDir, buildDepChrootRoot)
+	extraPaths, err := prepareBuildDepPackages(b, pkg, targetArch, chrootArch, buildChrootDir, buildDepChrootRoot)
 	if err != nil {
 		return "", "", fmt.Errorf("preparing build_dep_packages: %w", err)
 	}
@@ -620,10 +674,16 @@ func BuildPackageInChrootStep(b *builder.Builder, pkg *manifest.Package, targetA
 	if err != nil {
 		return "", "", fmt.Errorf("building package: %w", err)
 	}
+	return finishPackageBuild(b, pkg, targetArch, buildDir)
+}
+
+// finishPackageBuild marks the stage complete before packaging and emits the
+// .feather. Shared by the legacy chroot and sandbox paths.
+func finishPackageBuild(b *builder.Builder, pkg *manifest.Package, targetArch, buildDir string) (string, string, error) {
 	// Mark the build complete (stage fully populated) before packaging. If the
 	// process dies in the gap before PackageArtifact writes the .feather, a
 	// later run can trust this stage and re-package it instead of rebuilding.
-	_ = os.WriteFile(filepath.Join(buildDir, buildCompleteMarker), nil, 0644)
+	_ = os.WriteFile(filepath.Join(buildDir, buildCompleteMarker), nil, 0o644)
 	artifactPath, err := b.PackageArtifact(buildDir, pkg, targetArch)
 	if err != nil {
 		return buildDir, "", fmt.Errorf("packaging artifact: %w", err)
@@ -631,7 +691,7 @@ func BuildPackageInChrootStep(b *builder.Builder, pkg *manifest.Package, targetA
 	return buildDir, artifactPath, nil
 }
 
-func prepareBuildDepPackages(b *builder.Builder, pkg *manifest.Package, consumingArch, chrootRoot, buildDepChrootRoot string) (preparedBuildDeps, error) {
+func prepareBuildDepPackages(b *builder.Builder, pkg *manifest.Package, consumingArch, consumingChrootArch, chrootRoot, buildDepChrootRoot string) (preparedBuildDeps, error) {
 	if len(pkg.Build.BuildDepPackages) == 0 {
 		return preparedBuildDeps{}, nil
 	}
@@ -642,83 +702,17 @@ func prepareBuildDepPackages(b *builder.Builder, pkg *manifest.Package, consumin
 
 	var extra preparedBuildDeps
 	for _, depPkg := range pkg.Build.BuildDepPackages {
-		found, _ := LocalPackageManifestPath(depPkg)
-
-		hostArch := builder.HostArchString()
-		var depManifest *manifest.Package
-		var artifactPath string
-
-		switch {
-		case found != "":
-			// A port we build directly.
-			pm, err := manifest.LoadPackage(found)
-			if err != nil {
-				return preparedBuildDeps{}, fmt.Errorf("failed to load build_dep_package %s: %w", depPkg, err)
-			}
-			// Pick the arch to build this dep for. A kernel declares
-			// target_arch -> use it. A dep that needs a toolchain
-			// (capabilities) but has no fixed target_arch is a device
-			// artifact (e.g. busybox) -> build it for the consuming
-			// device's arch, and set target_arch so its cross toolchain
-			// resolves. Otherwise it's a host tool (toolchain, make) ->
-			// hostArch.
-			depArch := hostArch
-			if pm.Build.TargetArch != "" {
-				depArch = pm.Build.TargetArch
-			} else if consumingArch != "" {
-				// build_dep_packages are inputs to the target build (libs,
-				// headers, binaries linked or staged into it), so default to
-				// the consuming arch — e.g. util-linux's static libblkid.a for
-				// an aarch64 lvm2. A kernel's explicit target_arch wins above.
-				depArch = consumingArch
-				pm.Build.TargetArch = consumingArch
-			}
-			artifactPath, err = buildOrCacheArtifact(b, pm, depPkg, depArch, buildDepChrootRoot)
-			if err != nil {
-				return preparedBuildDeps{}, err
-			}
-			depManifest = pm
-		case strings.HasSuffix(depPkg, "-prp"):
-			// A PRP-kernel subpackage: produced by the parent kernel port
-			// (linux-<dev>), which emits linux-<dev>-prp.feather when it
-			// declares prp_kernel_config.
-			parent := strings.TrimSuffix(depPkg, "-prp")
-			parentPath, ok := LocalPackageManifestPath(parent)
-			if !ok {
-				return preparedBuildDeps{}, fmt.Errorf("build_dep_package %s: no port, and no parent port %q", depPkg, parent)
-			}
-			pm, err := manifest.LoadPackage(parentPath)
-			if err != nil {
-				return preparedBuildDeps{}, err
-			}
-			if pm.Build.PRPKernelConfig == "" {
-				return preparedBuildDeps{}, fmt.Errorf("build_dep_package %s: parent %q builds no -prp subpackage", depPkg, parent)
-			}
-			// Pick the arch to build this dep for. A kernel declares
-			// target_arch -> use it. A dep that needs a toolchain
-			// (capabilities) but has no fixed target_arch is a device
-			// artifact (e.g. busybox) -> build it for the consuming
-			// device's arch, and set target_arch so its cross toolchain
-			// resolves. Otherwise it's a host tool (toolchain, make) ->
-			// hostArch.
-			depArch := hostArch
-			if pm.Build.TargetArch != "" {
-				depArch = pm.Build.TargetArch
-			} else if consumingArch != "" {
-				// build_dep_packages are inputs to the target build (libs,
-				// headers, binaries linked or staged into it), so default to
-				// the consuming arch — e.g. util-linux's static libblkid.a for
-				// an aarch64 lvm2. A kernel's explicit target_arch wins above.
-				depArch = consumingArch
-				pm.Build.TargetArch = consumingArch
-			}
-			artifactPath, err = buildOrCacheArtifact(b, pm, depPkg, depArch, buildDepChrootRoot)
-			if err != nil {
-				return preparedBuildDeps{}, err
-			}
-			depManifest = pm
-		default:
-			return preparedBuildDeps{}, fmt.Errorf("build_dep_package %s not found in peacock-ports/base or peacock-ports/device", depPkg)
+		depManifest, err := resolveBuildDepManifest(depPkg)
+		if err != nil {
+			return preparedBuildDeps{}, err
+		}
+		depArch, followTarget := buildDepArch(depManifest, consumingArch, consumingChrootArch)
+		if followTarget {
+			depManifest.Build.TargetArch = depArch
+		}
+		artifactPath, err := buildOrCacheArtifact(b, depManifest, depPkg, depArch, consumingChrootArch, chrootRoot, buildDepChrootRoot)
+		if err != nil {
+			return preparedBuildDeps{}, err
 		}
 
 		// Install the dep package into the build chroot via feather, which
@@ -736,37 +730,261 @@ func prepareBuildDepPackages(b *builder.Builder, pkg *manifest.Package, consumin
 			return preparedBuildDeps{}, fmt.Errorf("failed to ftr-install build_dep_package %s: %w", depPkg, err)
 		}
 
-		// Wire the dep's dependency-search prefix onto the build env paths
-		// so its bin/lib/include are found (a no-op for /usr, already
-		// standard; needed for app/compat-layout deps).
-		prefix := depManifest.ResolvedPrefix()
-		extra.Bin = appendUnique(extra.Bin, filepath.Join(prefix, "bin"), filepath.Join(prefix, "sbin"))
-		extra.Inc = appendUnique(extra.Inc, filepath.Join(prefix, "include"))
-		extra.Lib = appendUnique(extra.Lib, filepath.Join(prefix, "lib"), filepath.Join(prefix, "lib64"))
-		extra.LD = appendUnique(extra.LD, filepath.Join(prefix, "lib"), filepath.Join(prefix, "lib64"))
+		extra.Artifacts = append(extra.Artifacts, artifactPath)
+		extra = addBuildDepPrefix(extra, depManifest)
 	}
 
 	return extra, nil
+}
+
+// prepareSandboxBuildDeps builds every local build_dep_package for pkg in its
+// own sandbox, recursively, and returns the .feather artifacts to overlay onto
+// the consumer. stack holds the producer packages currently being prepared so
+// a dependency cycle fails instead of recursing forever.
+func prepareSandboxBuildDeps(b *builder.Builder, cfg *SandboxConfig, pkg *manifest.Package, targetArch, chrootArch, workDir string, stack map[string]bool) (preparedBuildDeps, error) {
+	if len(pkg.Build.BuildDepPackages) == 0 {
+		return preparedBuildDeps{}, nil
+	}
+
+	var extra preparedBuildDeps
+	for _, depPkg := range pkg.Build.BuildDepPackages {
+		depManifest, artifactPath, err := buildSandboxDepArtifact(b, cfg, depPkg, targetArch, chrootArch, workDir, stack)
+		if err != nil {
+			return preparedBuildDeps{}, fmt.Errorf("preparing build_dep_package %s: %w", depPkg, err)
+		}
+		extra.Artifacts = append(extra.Artifacts, artifactPath)
+		extra = addBuildDepPrefix(extra, depManifest)
+	}
+
+	return extra, nil
+}
+
+// prepareSandboxSysrootDeps builds every local build_dep_sysroot port for the
+// target arch and returns the .feather artifacts to merge into the cross
+// toolchain's /usr/<triple> sysroot. They are target libraries, not host
+// tools, so they never overlay the build root's /usr.
+func prepareSandboxSysrootDeps(b *builder.Builder, cfg *SandboxConfig, pkg *manifest.Package, targetArch, chrootArch, workDir string, stack map[string]bool) ([]string, error) {
+	if len(pkg.Build.BuildDepSysroot) == 0 {
+		return nil, nil
+	}
+
+	artifacts := make([]string, 0, len(pkg.Build.BuildDepSysroot))
+	for _, depPkg := range pkg.Build.BuildDepSysroot {
+		_, artifactPath, err := buildSandboxDepArtifact(b, cfg, depPkg, targetArch, chrootArch, workDir, stack)
+		if err != nil {
+			return nil, fmt.Errorf("preparing build_dep_sysroot %s: %w", depPkg, err)
+		}
+		artifacts = append(artifacts, artifactPath)
+	}
+	return artifacts, nil
+}
+
+// buildSandboxDepArtifact builds (or reuses) one local dependency for the
+// arch chosen by buildDepArch, recursing through its own build_dep_packages.
+// stack holds the producer packages currently being prepared so a dependency
+// cycle fails instead of recursing forever.
+func buildSandboxDepArtifact(b *builder.Builder, cfg *SandboxConfig, depPkg string, targetArch, chrootArch, workDir string, stack map[string]bool) (*manifest.Package, string, error) {
+	depManifest, err := resolveBuildDepManifest(depPkg)
+	if err != nil {
+		return nil, "", err
+	}
+	producer := depManifest.Package.Name
+	depArch, followTarget := buildDepArch(depManifest, targetArch, chrootArch)
+	if followTarget {
+		depManifest.Build.TargetArch = depArch
+	}
+
+	artifactPath := cachedArtifactPath(b.CacheDir, depPkg, depManifest.FullVersionFor(depArch), depArch)
+	if artifactPath != "" {
+		return depManifest, artifactPath, nil
+	}
+	if stack[producer] {
+		return nil, "", fmt.Errorf(
+			"build dependency cycle: %s is already being built for this package", producer)
+	}
+	depOpts, depChrootArch, err := resolveBuildOptions(depManifest, depArch, "", "")
+	if err != nil {
+		return nil, "", fmt.Errorf("resolving build options: %w", err)
+	}
+
+	stack[producer] = true
+	sub, err := prepareSandboxBuildDeps(b, cfg, depManifest, depArch, depChrootArch, workDir, stack)
+	delete(stack, producer)
+	if err != nil {
+		return nil, "", err
+	}
+	depOpts.ExtraPath = sub.Bin
+	depOpts.ExtraInclude = sub.Inc
+	depOpts.ExtraLib = sub.Lib
+	depOpts.ExtraLdLib = sub.LD
+
+	rootfsPath, err := sandboxRootfsFor(cfg, workDir, depChrootArch)
+	if err != nil {
+		return nil, "", err
+	}
+	sb := sandboxOptions(cfg, workDir, rootfsPath)
+	sb.ExtraInstalls = sub.Artifacts
+	sb.BuildDepsStaged = true
+
+	if len(depManifest.Build.BuildDepSysroot) > 0 {
+		sysrootInstall, err := prepareSandboxSysrootDeps(b, cfg, depManifest, depArch, depChrootArch, workDir, stack)
+		if err != nil {
+			return nil, "", err
+		}
+		sb.SysrootInstalls = sysrootInstall
+	}
+
+	buildDir, err := b.BuildPackageInSandbox(depManifest, depArch, depOpts, sb)
+	if err != nil {
+		return nil, "", fmt.Errorf("building in sandbox: %w", err)
+	}
+	_, artifactPath, err = finishPackageBuild(b, depManifest, depArch, buildDir)
+	if err != nil {
+		return nil, "", fmt.Errorf("packaging: %w", err)
+	}
+	// A -prp dependency is a subpackage: PackageArtifact returns the parent's
+	// main artifact, so resolve the requested subpackage.
+	if depPkg != depManifest.Package.Name {
+		artifactPath = cachedArtifactPath(b.CacheDir, depPkg, depManifest.FullVersionFor(depArch), depArch)
+		if artifactPath == "" {
+			return nil, "", fmt.Errorf(
+				"build of %s did not produce subpackage %s", depManifest.Package.Name, depPkg)
+		}
+	}
+	return depManifest, artifactPath, nil
+}
+
+// resolveBuildDepManifest loads the port that produces a build_dep_package.
+// Most deps name their own port; a -prp subpackage is produced by its parent
+// kernel port, which emits <parent>-prp.feather when it declares
+// prp_kernel_config.
+func resolveBuildDepManifest(depPkg string) (*manifest.Package, error) {
+	if found, _ := LocalPackageManifestPath(depPkg); found != "" {
+		pm, err := manifest.LoadPackage(found)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load build_dep_package %s: %w", depPkg, err)
+		}
+		return pm, nil
+	}
+	if strings.HasSuffix(depPkg, "-prp") {
+		parent := strings.TrimSuffix(depPkg, "-prp")
+		parentPath, ok := LocalPackageManifestPath(parent)
+		if !ok {
+			return nil, fmt.Errorf("build_dep_package %s: no port, and no parent port %q", depPkg, parent)
+		}
+		pm, err := manifest.LoadPackage(parentPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load build_dep_package %s: %w", depPkg, err)
+		}
+		if pm.Build.PRPKernelConfig == "" {
+			return nil, fmt.Errorf("build_dep_package %s: parent %q builds no -prp subpackage", depPkg, parent)
+		}
+		return pm, nil
+	}
+	return nil, fmt.Errorf("build_dep_package %s not found in any peacock-ports category", depPkg)
+}
+
+// addBuildDepPrefix wires a dependency's layout prefix onto the build env
+// paths so its bin/lib/include are found. A no-op for /usr (already
+// standard); needed for app/compat-layout deps.
+func addBuildDepPrefix(extra preparedBuildDeps, depManifest *manifest.Package) preparedBuildDeps {
+	prefix := depManifest.ResolvedPrefix()
+	extra.Bin = appendUnique(extra.Bin, filepath.Join(prefix, "bin"), filepath.Join(prefix, "sbin"))
+	extra.Inc = appendUnique(extra.Inc, filepath.Join(prefix, "include"))
+	extra.Lib = appendUnique(extra.Lib, filepath.Join(prefix, "lib"), filepath.Join(prefix, "lib64"))
+	extra.LD = appendUnique(extra.LD, filepath.Join(prefix, "lib"), filepath.Join(prefix, "lib64"))
+	return extra
+}
+
+// buildDepArch picks the architecture a local build_dep_package is built for.
+//
+//   - An explicit build.target_arch wins: kernels and other ports pinned to a
+//     device architecture must always produce that architecture.
+//   - A target artifact that declares c-toolchain (busybox, dropbear, libnl,
+//     util-linux) follows the consuming target, so a cross build stages target
+//     objects and the capability resolves the target's cross compiler.
+//   - Everything else follows the chroot the consuming build executes in:
+//     host tools (a prebuilt toolchain tarball, bash, make, ...) in a cross
+//     build, and target libraries (util-linux) in a qemu build. They must not
+//     follow the target across a cross build, where they would be built for
+//     the wrong architecture.
+//
+// followTarget reports whether the caller must pin pm.Build.TargetArch so the
+// ARCH/toolchain environment resolves for the target instead of the chroot.
+func buildDepArch(pm *manifest.Package, consumingArch, consumingChrootArch string) (arch string, followTarget bool) {
+	if pm.Build.TargetArch != "" {
+		return pm.Build.TargetArch, false
+	}
+	if consumingArch != "" && hasBuildCapability(pm, "c-toolchain") {
+		return consumingArch, true
+	}
+	if consumingChrootArch != "" {
+		return consumingChrootArch, false
+	}
+	return consumingArch, false
+}
+
+func hasBuildCapability(pm *manifest.Package, want string) bool {
+	for _, cap := range pm.Build.Capabilities {
+		if cap == want {
+			return true
+		}
+	}
+	return false
+}
+
+// buildDepChrootFor picks the chroot that can execute a dependency build.
+// Host-arch deps always use the persistent host build-dep chroot. Foreign deps
+// can only use the consuming build's target chroot (qemu); any other foreign
+// chroot combination has no provisioned root and must fail instead of falling
+// back to the host chroot and silently producing host-arch objects.
+func buildDepChrootFor(wantPkg, depChrootArch, consumingChrootArch, targetChrootRoot, buildDepChrootRoot string) (string, error) {
+	switch depChrootArch {
+	case builder.HostArchString():
+		return buildDepChrootRoot, nil
+	case consumingChrootArch:
+		return targetChrootRoot, nil
+	default:
+		return "", fmt.Errorf(
+			"build_dep_package %s needs a %s chroot, but the consuming build runs in %s; set use_qemu/cross_compile on the dependency port or build the consumer under qemu",
+			wantPkg, depChrootArch, consumingChrootArch)
+	}
 }
 
 // buildOrCacheArtifact returns the cached .feather for wantPkg — building
 // buildManifest (the port that produces it) if absent. wantPkg may differ
 // from buildManifest's name when it's a subpackage (e.g. linux-<dev>-prp
 // produced by the linux-<dev> port).
-func buildOrCacheArtifact(b *builder.Builder, buildManifest *manifest.Package, wantPkg, hostArch, buildDepChrootRoot string) (string, error) {
-	if p := cachedArtifactPath(b.CacheDir, wantPkg, buildManifest.Package.Version, hostArch); p != "" {
+//
+// Foreign-arch deps must run in the target chroot under qemu (or cross-compile
+// from the host chroot when the manifest declares a prefix). Building them in
+// the host chroot without a cross prefix silently produces host-arch objects;
+// that used to leave an x86_64 libblkid.a in an aarch64 lvm2 build.
+//
+// depArch is the arch the artifact must target; the dep's own manifest decides
+// whether that means the host chroot (cross) or the target chroot (qemu). A
+// dep that needs a chroot this build does not provide fails loudly instead of
+// silently building in the wrong one.
+func buildOrCacheArtifact(b *builder.Builder, buildManifest *manifest.Package, wantPkg, depArch, consumingChrootArch, targetChrootRoot, buildDepChrootRoot string) (string, error) {
+	if p := cachedArtifactPath(b.CacheDir, wantPkg, buildManifest.FullVersionFor(depArch), depArch); p != "" {
 		return p, nil
 	}
-	buildDir, err := b.BuildPackageInChroot(buildManifest, hostArch, buildDepChrootRoot, builder.BuildOptions{
-		UseQemu: boolPtr(false),
-	})
+	opts, chrootArch, err := resolveBuildOptions(buildManifest, depArch, "", "")
+	if err != nil {
+		return "", fmt.Errorf("resolving build options for %s: %w", buildManifest.Package.Name, err)
+	}
+	buildRoot, err := buildDepChrootFor(wantPkg, chrootArch, consumingChrootArch, targetChrootRoot, buildDepChrootRoot)
+	if err != nil {
+		return "", err
+	}
+	buildDir, err := b.BuildPackageInChroot(buildManifest, depArch, buildRoot, opts)
 	if err != nil {
 		return "", fmt.Errorf("failed to build %s in chroot: %w", buildManifest.Package.Name, err)
 	}
-	if _, err := b.PackageArtifact(buildDir, buildManifest, hostArch); err != nil {
+	if _, err := b.PackageArtifact(buildDir, buildManifest, depArch); err != nil {
 		return "", fmt.Errorf("failed to package %s: %w", buildManifest.Package.Name, err)
 	}
-	p := cachedArtifactPath(b.CacheDir, wantPkg, buildManifest.Package.Version, hostArch)
+	p := cachedArtifactPath(b.CacheDir, wantPkg, buildManifest.FullVersionFor(depArch), depArch)
 	if p == "" {
 		return "", fmt.Errorf("build of %s did not produce subpackage %s", buildManifest.Package.Name, wantPkg)
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -62,16 +63,39 @@ type Install struct {
 	Files  []string `toml:"files"`
 }
 
+// BuildSource is one per-architecture source archive. Ports that repack a
+// distro package (build.type = "binary") use [build.sources.<arch>] instead
+// of the single [build].source/checksum pair. Pkgrel overrides the package
+// release for that arch (Arch ships the same pkgver with different pkgrel on
+// different arches); empty falls back to [package].pkgrel.
+type BuildSource struct {
+	URL      string `toml:"url"`
+	Checksum string `toml:"sha256"`
+	Pkgrel   string `toml:"pkgrel"`
+}
+
 // Package represents a package.toml metdata
 type Package struct {
 	Package struct {
-		Name        string   `toml:"name"`
-		Version     string   `toml:"version"`
+		Name    string `toml:"name"`
+		Version string `toml:"version"`
+		// Pkgrel is the distro package release suffix (Arch pkgrel).
+		// Empty means "1" so existing manifests keep their
+		// <name>-<version>-1-<arch>.feather artifact names.
+		Pkgrel      string   `toml:"pkgrel"`
 		Description string   `toml:"description"`
 		Provides    []string `toml:"provides"`
 		Depends     []string `toml:"depends"`
-		Flavor      []string `toml:"flavor"`
-		Runtime     string   `toml:"runtime"`
+		// Libc selects the target C library for a PeacockOS base package:
+		// "glibc" (default) or "musl". It selects the compiler family
+		// resolved from peacock-ports/toolchains.toml, not a rootfs or a
+		// package channel.
+		Libc string `toml:"libc"`
+		// Flavor is the legacy build-flavor filter. It is retired for
+		// PeacockOS base packages (use Libc instead) and is retained for
+		// guest/compat metadata and back-compat parsing.
+		Flavor  []string `toml:"flavor"`
+		Runtime string   `toml:"runtime"`
 	} `toml:"package"`
 
 	Build struct {
@@ -80,17 +104,24 @@ type Package struct {
 		DependenciesSystemd []string `toml:"dependencies_systemd"`
 		BuildDeps           []string `toml:"build_deps"`
 		BuildDepPackages    []string `toml:"build_dep_packages"`
-		UseQemu             *bool    `toml:"use_qemu"`
-		CrossCompile        string   `toml:"cross_compile"`
+		// BuildDepSysroot lists local ports built for the target and merged
+		// into the cross toolchain's /usr/<triple> sysroot before the build.
+		// Use it for target libraries (ncurses, openssl, zlib) that a cross
+		// build compiles and links against. Unlike build_dep_packages these
+		// are never installed over the build root's host /usr. Requires a
+		// cross toolchain (capabilities or build.cross_compile).
+		BuildDepSysroot []string `toml:"build_dep_sysroot"`
+		UseQemu         *bool    `toml:"use_qemu"`
+		CrossCompile    string   `toml:"cross_compile"`
 		// TargetArch is the architecture this port's artifacts target
 		// (e.g. "aarch64" for a kernel). Drives capability resolution
 		// (which triple / cross toolchain) and the derived CROSS_COMPILE.
 		// Empty = host-native build.
 		TargetArch string `toml:"target_arch"`
 		// Capabilities are abstract build requirements (e.g. "c-toolchain")
-		// resolved per build mode × target arch × flavor via
+		// resolved per libc × build mode × target arch via
 		// peacock-ports/toolchains.toml. Ports declare what they need;
-		// Peacock installs the right distro packages. See
+		// Peacock installs the matching toolchain packages. See
 		// docs/design/toolchain-capabilities.md.
 		Capabilities []string `toml:"capabilities"`
 		// Triple overrides the GNU triple looked up from target_arch (e.g.
@@ -108,8 +139,9 @@ type Package struct {
 		KernelConfig    string `toml:"kernel_config"`
 		PRPKernelConfig string `toml:"prp_kernel_config"`
 		// Type selects the default build phase set (lib/build/<type>.sh):
-		// raw | make | autotools | kernel. Empty defaults to raw. A port's
-		// build.sh overrides individual phases. Replaces inline Script.
+		// raw | make | autotools | kernel | bootloader | cross. Empty
+		// defaults to raw. A port's build.sh overrides individual phases.
+		// Replaces inline Script.
 		Type string `toml:"type"`
 		// Phase-default knobs consumed by the lib/build phases, exposed to
 		// the build as $-vars of the same name.
@@ -125,6 +157,10 @@ type Package struct {
 		Script   string `toml:"script"`
 		Source   string `toml:"source"`
 		Checksum string `toml:"checksum"`
+		// Sources overrides Source/Checksum per target arch. Keys are
+		// target arch names ("aarch64", "x86_64", "armv7"). A missing
+		// arch falls back to Source/Checksum.
+		Sources map[string]BuildSource `toml:"sources"`
 	} `toml:"build"`
 
 	Install Install `toml:"install"`
@@ -150,6 +186,52 @@ func (p *Package) ResolvedLayout() string {
 		return p.Install.Layout
 	}
 	return "system"
+}
+
+// FullVersion returns the artifact version: <version>-<pkgrel>, with pkgrel
+// defaulting to "1". Existing ports therefore keep the historical
+// <name>-<version>-1-<arch>.feather naming.
+func (p *Package) FullVersion() string {
+	return p.FullVersionFor("")
+}
+
+// FullVersionFor is FullVersion with a per-arch pkgrel override from
+// [build.sources.<arch>].pkgrel.
+func (p *Package) FullVersionFor(arch string) string {
+	if p == nil {
+		return ""
+	}
+	return p.Package.Version + "-" + p.PkgrelFor(arch)
+}
+
+// PkgrelFor returns the package release for arch, defaulting to "1".
+func (p *Package) PkgrelFor(arch string) string {
+	if p == nil {
+		return "1"
+	}
+	if s, ok := p.Build.Sources[arch]; ok {
+		if rel := strings.TrimSpace(s.Pkgrel); rel != "" {
+			return rel
+		}
+	}
+	rel := strings.TrimSpace(p.Package.Pkgrel)
+	if rel == "" {
+		rel = "1"
+	}
+	return rel
+}
+
+// SourceFor returns the source URL + checksum for targetArch. An explicit
+// [build.sources.<arch>] entry wins; otherwise the legacy single
+// source/checksum pair is used.
+func (p *Package) SourceFor(targetArch string) (string, string) {
+	if p == nil {
+		return "", ""
+	}
+	if s, ok := p.Build.Sources[targetArch]; ok && strings.TrimSpace(s.URL) != "" {
+		return s.URL, s.Checksum
+	}
+	return p.Build.Source, p.Build.Checksum
 }
 
 // ResolvedPrefix returns the prefix used to derive dependency search
@@ -185,9 +267,47 @@ func (p *Package) ResolvedPrefix() string {
 	}
 }
 
+const (
+	// LibcGlibc is the native PeacockOS ABI used by the base, build
+	// rootfs, and desktop packages.
+	LibcGlibc = "glibc"
+	// LibcMusl is the static recovery/initramfs ABI built with the musl
+	// cross toolchain.
+	LibcMusl = "musl"
+)
+
+// ValidLibcs lists the accepted [package].libc values.
+var ValidLibcs = []string{LibcGlibc, LibcMusl}
+
+// IsValidLibc reports whether name is a recognised libc.
+func IsValidLibc(name string) bool {
+	for _, l := range ValidLibcs {
+		if name == l {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolvedLibc returns the package's target libc, defaulting to glibc so
+// manifests written before the libc axis keep their existing behaviour.
+func (p *Package) ResolvedLibc() string {
+	if p == nil {
+		return LibcGlibc
+	}
+	libc := strings.TrimSpace(p.Package.Libc)
+	if libc == "" {
+		return LibcGlibc
+	}
+	return libc
+}
+
 // SupportsFlavor reports whether this port participates in builds for
 // the given base-distro flavor. A manifest that omits `flavor` lists
 // all flavors implicitly.
+//
+// Deprecated: flavor is no longer the PeacockOS base build axis. Base
+// packages use Libc; this remains for guest/compat metadata.
 func (p *Package) SupportsFlavor(name string) bool {
 	if p == nil || len(p.Package.Flavor) == 0 {
 		return true
@@ -217,6 +337,12 @@ func LoadPackage(path string) (*Package, error) {
 	// old manifest fails with a fixable error.
 	if pkg.Install.Layout == "peacock" {
 		return nil, fmt.Errorf("%s: [install].layout = \"peacock\" was removed when the base became the root filesystem; use layout = \"system\" and install at the final path", path)
+	}
+
+	// libc is the only build axis for PeacockOS base packages. An explicit
+	// unknown value is a manifest bug, not a reason to fall back silently.
+	if libc := strings.TrimSpace(pkg.Package.Libc); libc != "" && !IsValidLibc(libc) {
+		return nil, fmt.Errorf("%s: [package].libc = %q is invalid (valid: %s)", path, libc, strings.Join(ValidLibcs, ", "))
 	}
 
 	pkg.ManifestDir = filepath.Dir(path)

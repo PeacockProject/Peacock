@@ -101,6 +101,10 @@ there.
   `make install DESTDIR=$pkgdir PREFIX=${prefix:-/usr}`.
 - **`autotools`** — `build()`: `./configure --prefix=${prefix:-/usr} …
   && make -j$jobs`; `package()`: `make install DESTDIR=$pkgdir`.
+- **`cross`** — shared binutils + GCC driver for `cross-gcc-*` and
+  `musl-cross-*`. The port's `build.sh` sets `cross_libc`, `cross_triple`,
+  and optional `cross_gcc_configure_args`; the driver installs target tools
+  directly into `$pkgdir/usr`.
 - **`kernel`** — the interesting one. Provides:
   - `prepare()` → extract, then `kernel_apply_config` (copy
     `$KERNEL_CONFIG`, sanitize compiler-capability symbols,

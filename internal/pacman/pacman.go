@@ -199,6 +199,23 @@ func InstallLocal(target string, configFile string, packageFiles []string, cache
 	return runner.RunCmd(cmd)
 }
 
+// SanitizeForSandbox prepares a rootfs pacman.conf for use inside a user
+// namespace. It comments out DownloadUser (the named user is not mapped in
+// the sandbox) but leaves Include paths untouched: unlike the legacy chroot
+// path, those paths are valid inside the sandbox as written.
+func SanitizeForSandbox(data []byte) []byte {
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "DownloadUser") {
+			out = append(out, "#"+line)
+			continue
+		}
+		out = append(out, line)
+	}
+	return []byte(strings.Join(out, "\n"))
+}
+
 // SanitizeConfig reads a config, filters DownloadUser, and rewrites Include paths to be absolute
 // if they are inside the chroot.
 func SanitizeConfig(confPath string) (string, func(), error) {

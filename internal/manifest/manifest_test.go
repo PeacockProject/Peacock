@@ -151,6 +151,95 @@ func TestSupportsFlavorNilReceiver(t *testing.T) {
 	}
 }
 
+// TestResolvedLibc pins the libc defaulting contract: absent means glibc
+// so every pre-libc manifest keeps building natively.
+func TestResolvedLibc(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		libc string
+		want string
+	}{
+		{"empty defaults to glibc", "", LibcGlibc},
+		{"explicit glibc", LibcGlibc, LibcGlibc},
+		{"explicit musl", LibcMusl, LibcMusl},
+		{"whitespace is trimmed", " musl ", LibcMusl},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := &Package{}
+			p.Package.Libc = tc.libc
+			if got := p.ResolvedLibc(); got != tc.want {
+				t.Fatalf("ResolvedLibc(%q) = %q, want %q", tc.libc, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolvedLibcNilReceiver(t *testing.T) {
+	t.Parallel()
+	var p *Package
+	if got := p.ResolvedLibc(); got != LibcGlibc {
+		t.Fatalf("nil.ResolvedLibc() = %q, want %q", got, LibcGlibc)
+	}
+}
+
+func TestLoadPackageLibc(t *testing.T) {
+	t.Parallel()
+
+	write := func(body string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "package.toml")
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "default",
+			body: "[package]\nname = \"demo\"\nversion = \"1\"\n",
+			want: LibcGlibc,
+		},
+		{
+			name: "musl",
+			body: "[package]\nname = \"demo\"\nversion = \"1\"\nlibc = \"musl\"\n",
+			want: LibcMusl,
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pkg, err := LoadPackage(write(tc.body))
+			if err != nil {
+				t.Fatalf("LoadPackage: %v", err)
+			}
+			if got := pkg.ResolvedLibc(); got != tc.want {
+				t.Fatalf("ResolvedLibc() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("invalid", func(t *testing.T) {
+		t.Parallel()
+		_, err := LoadPackage(write("[package]\nname = \"demo\"\nversion = \"1\"\nlibc = \"uclibc\"\n"))
+		if err == nil {
+			t.Fatal("LoadPackage accepted libc = \"uclibc\"")
+		}
+		if !strings.Contains(err.Error(), "libc") || !strings.Contains(err.Error(), "glibc") || !strings.Contains(err.Error(), "musl") {
+			t.Fatalf("error = %q, want libc + valid values", err)
+		}
+	})
+}
+
 // TestLoadPackageGoldenFixtures parses every TOML under testdata/ and
 // verifies the Resolved* accessors yield the expected shape. This is
 // the round-trip safety net: schema accessors landed in 219dca7 will
