@@ -8,6 +8,7 @@ package pipeline
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -483,6 +484,26 @@ fi
 func (r *Runner) assemblePeacockBase(b *builder.Builder, imageChrootRoot, baseRoot, flavor, arch, workDir string) error {
 	runner.Logln("Assembling Peacock base (peacock-init + busybox)...")
 
+	// On-device package/blueprint sources. The base must ship the genmirror
+	// trust anchor and config the first-boot OOBE reads; without
+	// /etc/peacock/blueprints-base + /etc/feather/genmirror.pub the wizard has
+	// no URL and no key, never fetches a blueprint, and dead-ends at "Setup hit
+	// a snag" (the PRP installer path already provisions these; the builder
+	// path did not). Same defaults as PRP/scripts/common.sh; env-overridable.
+	genmirrorURL := strings.TrimRight(envOrDefault("PEACOCK_GENMIRROR_URL", defaultGenmirrorURL), "/")
+	genmirrorChannel := envOrDefault("PEACOCK_GENMIRROR_CHANNEL", defaultGenmirrorChannel)
+	genmirrorRepo := envOrDefault("PEACOCK_GENMIRROR_REPO_NAME", defaultGenmirrorRepo)
+
+	pubkeyBlock := "echo 'WARN: genmirror public key not found; OOBE blueprint verification will fail' >&2\n"
+	if path := findGenmirrorPubKey(PortsRoot()); path != "" {
+		if data, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(data)) != "" {
+			pubkeyBlock = "cat > \"$ROOT/etc/feather/genmirror.pub\" <<'PEACOCK_GENMIRROR_PUB'\n" +
+				strings.TrimRight(string(data), "\n") + "\nPEACOCK_GENMIRROR_PUB\n"
+		} else if err != nil {
+			runner.Logf("Warning: reading genmirror public key %s: %v\n", path, err)
+		}
+	}
+
 	// Ensure peacock-init is built so its .feather lands in the store (busybox
 	// is already built for the initramfs). We only need the side effect.
 	if _, err := buildPortForInitramfs(b, "peacock-init", arch, workDir, r.opts.UseQemu, r.opts.CrossCompile); err != nil {
@@ -496,14 +517,22 @@ func (r *Runner) assemblePeacockBase(b *builder.Builder, imageChrootRoot, baseRo
 		return fmt.Errorf("installing base packages: %w", err)
 	}
 
-	// Base-owned trees, the active-flavor pointer, and a /bin/sh for
-	// peacock-init's phase-1 emergency shell — written with the image chroot's
-	// privileges.
+	// Base-owned trees, the active-flavor pointer, the genmirror repo/blueprint
+	// config, and a /bin/sh for peacock-init's phase-1 emergency shell — written
+	// with the image chroot's privileges.
 	script := fmt.Sprintf(`set -e
 ROOT=%q
 FLAVOR=%q
-mkdir -p "$ROOT/etc/peacock" "$ROOT/var/lib/peacock" "$ROOT/var/log/peacock" "$ROOT/apps" "$ROOT/compat" "$ROOT/data" "$ROOT/proc" "$ROOT/sys" "$ROOT/dev" "$ROOT/run" "$ROOT/bin" "$ROOT/sbin"
+GM_URL=%q
+GM_CHANNEL=%q
+GM_REPO=%q
+GM_ARCH=%q
+mkdir -p "$ROOT/etc/peacock" "$ROOT/etc/feather" "$ROOT/var/lib/peacock" "$ROOT/var/log/peacock" "$ROOT/apps" "$ROOT/compat" "$ROOT/data" "$ROOT/proc" "$ROOT/sys" "$ROOT/dev" "$ROOT/run" "$ROOT/bin" "$ROOT/sbin"
 printf '%%s\n' "$FLAVOR" > "$ROOT/etc/peacock/active-flavor"
+%s
+printf '[[repos]]\nname = "%%s"\nurl = "%%s/%%s/%%s"\npubkey = "/etc/feather/genmirror.pub"\n' \
+	"$GM_REPO" "$GM_URL" "$GM_CHANNEL" "$GM_ARCH" > "$ROOT/etc/feather/feather.conf"
+printf '%%s/blueprints/%%s\n' "$GM_URL" "$GM_CHANNEL" > "$ROOT/etc/peacock/blueprints-base"
 if [ -e "$ROOT/usr/bin/busybox" ] && [ ! -e "$ROOT/bin/sh" ]; then
 	ln -sf /usr/bin/busybox "$ROOT/bin/sh"
 fi
@@ -522,10 +551,51 @@ KVER="$(ls "$ROOT/lib/modules" 2>/dev/null | head -1)"
 if [ -n "$KVER" ] && command -v depmod >/dev/null 2>&1; then
 	depmod -b "$ROOT" "$KVER" 2>/dev/null || echo "WARN: depmod failed" >&2
 fi
-`, baseRoot, flavor)
+`, baseRoot, flavor, genmirrorURL, genmirrorChannel, genmirrorRepo, pacmanArch(arch), pubkeyBlock)
 	if err := execCommand("sudo", "sh", "-c", script); err != nil {
 		return fmt.Errorf("writing base layout: %w", err)
 	}
 	runner.Logf("Peacock base assembled; active flavor = %s\n", flavor)
 	return nil
+}
+
+// genmirror defaults for the base's on-device feather repo + blueprint source.
+// These are public endpoints, identical to PRP/scripts/common.sh's defaults.
+const (
+	defaultGenmirrorURL     = "https://genmirror.peacockos.org"
+	defaultGenmirrorChannel = "edge"
+	defaultGenmirrorRepo    = "peacock-edge"
+)
+
+func envOrDefault(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+// findGenmirrorPubKey locates the public minisign trust anchor the base image
+// ships at /etc/feather/genmirror.pub. $PEACOCK_GENMIRROR_PUBKEY overrides the
+// path; otherwise try the maintainer var dir and the PRP checkout's vendored
+// copy (dev layout: PRP next to the Peacock/peacock-ports trees).
+func findGenmirrorPubKey(portsRoot string) string {
+	if p := os.Getenv("PEACOCK_GENMIRROR_PUBKEY"); p != "" && fileExistsFile(p) {
+		return p
+	}
+	var candidates []string
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, ".local", "var", "peacock", "genmirror-keys", "genmirror.pub"))
+	}
+	if portsRoot != "" {
+		candidates = append(candidates, filepath.Join(portsRoot, "..", "PRP", "initramfs", "rootfs", "etc", "feather", "genmirror.pub"))
+	}
+	candidates = append(candidates,
+		filepath.Join("PRP", "initramfs", "rootfs", "etc", "feather", "genmirror.pub"),
+		filepath.Join("..", "PRP", "initramfs", "rootfs", "etc", "feather", "genmirror.pub"))
+	for _, c := range candidates {
+		if fileExistsFile(c) {
+			return c
+		}
+	}
+	return ""
 }
