@@ -27,8 +27,14 @@ func essentials(c Conventions) []string {
 		// dpkg-deb ships in dpkg itself; fakeroot is cheap and lets ports
 		// that expect it work unchanged.
 		return []string{"fakeroot", "findutils", "coreutils", "sed", "grep", "gawk", "tar", "gzip", "patch"}
-	case "zypper", "dnf":
-		return []string{"rpm-build", "findutils", "coreutils", "sed", "grep", "gawk", "tar", "gzip", "patch", "make"}
+	case "zypper":
+		// openSUSE has no rpm-sign package; rpmsign ships in rpm itself and
+		// rpm-build pulls it in. createrepo_c writes the repo metadata.
+		return []string{"rpm-build", "createrepo_c", "findutils", "coreutils", "sed", "grep", "gawk", "tar", "gzip", "patch", "make"}
+	case "dnf":
+		// Fedora splits rpmsign into rpm-sign, which rpm-build does not pull
+		// in; createrepo_c writes the repo metadata.
+		return []string{"rpm-build", "rpm-sign", "createrepo_c", "findutils", "coreutils", "sed", "grep", "gawk", "tar", "gzip", "patch", "make"}
 	case "xbps":
 		return []string{"xbps", "findutils", "coreutils", "sed", "grep", "gawk", "tar", "gzip", "patch", "make"}
 	default:
