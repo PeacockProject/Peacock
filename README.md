@@ -17,7 +17,9 @@ with the active flavor under `/flavors/<flavor>`, and writes a per-device disk
 image plus `boot.img`. The flash-set path (used by the builder GUI) adds the
 bootloader and PRP recovery images (`mk` chainloader, `lk2nd`).
 `peacock build-packages` produces standalone `.feather` packages for the base
-layer, and `peacock bootstrap-flavor` produces the prebuilt distro rootfs for
+layer, `peacock build-native` turns a port into a package for a target
+flavor's own package manager (pacman/apk/apt/dnf/zypper/xbps), and
+`peacock bootstrap-flavor` produces the prebuilt distro rootfs for
 builder/assemble flows. The on-device installer uses the flavor's signed
 `install.toml` blueprint instead.
 
@@ -38,6 +40,7 @@ live-ISO install-to-disk GUI over `internal/installer`).
         │
         ▼
   Peacock (this repo)    build-packages → .feather archives
+        │                build-native → .pkg.tar.zst/.apk/.deb/.rpm/.xbps
         │                bootstrap-flavor → flavor-<name>-base rootfs
         │                build → base rootfs + /flavors/<flavor> + disk image
         ├──► peacock-mkinitfs      builds /init + cpio.gz (hands off to peacock-init)
@@ -116,6 +119,10 @@ go build -o peacock ./cmd/peacock
 # Or rebuild one port end-to-end and stop.
 ./peacock build-packages --device oppo-a16 -p linux-oppo-a16
 
+# Build a port for a flavor's own package manager (here: Alpine aarch64).
+./peacock build-native --flavor alpine --arch aarch64 \
+  --keep-recipe peacock-sddm-theme-peacock-phone
+
 # Bootstrap a distro flavor rootfs for builder/assemble flows.
 ./peacock bootstrap-flavor --flavor arch --arch aarch64 --out /tmp/arch-rootfs
 ```
@@ -124,7 +131,10 @@ Build outputs land in the work directory selected by `peacock init` (default
 `~/.local/var/peacock`). `peacock build` writes the disk image to
 `<workdir>/<device>.img`, plus `<workdir>/boot.img` when the device profile
 requests an Android boot image. `build-packages` writes `.feather` archives to
-`<workdir>/packages/<arch>/`. The bootloader and PRP recovery images are built
+`<workdir>/packages/<arch>/`. `build-native` writes native packages to
+`<workdir>/native-packages/<flavor>/<arch>/`; it runs the port's phases in a
+rootfs made from the flavor's pinned `install.toml` archive, then generates
+and runs that distro's recipe. The bootloader and PRP recovery images are built
 by the flash-set path used by the builder GUI.
 
 `peacock-ports/tools/pack-flavor-base.sh` wraps `bootstrap-flavor` into a

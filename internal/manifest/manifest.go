@@ -63,6 +63,32 @@ type Install struct {
 	Files  []string `toml:"files"`
 }
 
+// Native is the optional [native] table. It only affects `peacock
+// build-native`; feather builds ignore it. Keep it small: the port's
+// [package] table remains the source of truth for name, version, and
+// description, and the build environment derives the rest.
+type Native struct {
+	// License is the distro package license string (SPDX or the distro's
+	// accepted identifier). Defaults to "custom".
+	License string `toml:"license"`
+	// URL is the package homepage. Defaults to https://peacockos.org.
+	URL string `toml:"url"`
+	// Arch lists package architectures. "any"/"noarch"/"all" marks the
+	// package architecture-independent; an empty list means the target
+	// arch. Per-arch native names (arm64, armv7hl, ...) are derived from
+	// the target, so only the noarch marker is interpreted today.
+	Arch []string `toml:"arch"`
+	// Depends overrides the runtime dependencies derived from [package]
+	// and [build]. Empty means derive them.
+	Depends []string `toml:"depends"`
+	// Makedepends adds native build dependencies on top of [build].build_deps.
+	Makedepends []string `toml:"makedepends"`
+	// Provides / Conflicts / Replaces are native package metadata lists.
+	Provides  []string `toml:"provides"`
+	Conflicts []string `toml:"conflicts"`
+	Replaces  []string `toml:"replaces"`
+}
+
 // BuildSource is one per-architecture source archive. Ports that repack a
 // distro package (build.type = "binary") use [build.sources.<arch>] instead
 // of the single [build].source/checksum pair. Pkgrel overrides the package
@@ -164,6 +190,14 @@ type Package struct {
 	} `toml:"build"`
 
 	Install Install `toml:"install"`
+
+	// Native carries optional per-package metadata for the native recipe
+	// builder (peacock build-native). Everything here is optional: name,
+	// version, description, and the dependency lists are derived from the
+	// port manifest when unset. It exists because distro package metadata
+	// (license, noarch, provides/replaces) has no equivalent in the feather
+	// manifest.
+	Native Native `toml:"native"`
 
 	// Provides / Conflicts are optional capability tables. The TOML
 	// shape is `capability = "version-or-glob"`. Absent in source =
