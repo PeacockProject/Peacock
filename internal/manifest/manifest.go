@@ -87,6 +87,13 @@ type Native struct {
 	Provides  []string `toml:"provides"`
 	Conflicts []string `toml:"conflicts"`
 	Replaces  []string `toml:"replaces"`
+	// Constraints pins package versions the target flavor must provide
+	// for this build. The outer key is a flavor name ("void") or "*" for
+	// every flavor; the inner map pairs a native package name with a
+	// comma-separated requirement such as ">=48,<49". Constraints are
+	// checked against the flavor root before the build phases run, and
+	// the build fails when a package is missing or out of range.
+	Constraints map[string]map[string]string `toml:"constraints"`
 }
 
 // BuildSource is one per-architecture source archive. Ports that repack a
@@ -352,6 +359,26 @@ func (p *Package) SupportsFlavor(name string) bool {
 		}
 	}
 	return false
+}
+
+// ConstraintsFor returns the native package-version requirements that
+// apply to flavor. The "*" table applies to every flavor; entries in a
+// flavor-specific table override the wildcard for the same package.
+func (p *Package) ConstraintsFor(flavor string) map[string]string {
+	if p == nil || len(p.Native.Constraints) == 0 {
+		return nil
+	}
+	out := make(map[string]string)
+	for name, spec := range p.Native.Constraints["*"] {
+		out[name] = spec
+	}
+	for name, spec := range p.Native.Constraints[flavor] {
+		out[name] = spec
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // LoadPackage loads a package.toml

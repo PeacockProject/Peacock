@@ -123,6 +123,13 @@ func Build(ctx context.Context, pkg *manifest.Package, opts Options) (Result, er
 		return Result{}, err
 	}
 
+	// Build dependencies are installed and repository metadata is fresh, so
+	// this is the point where the flavor's package set is known. Refuse to
+	// build against a version the port has not declared support for.
+	if err := CheckConstraints(root, conv, pkg); err != nil {
+		return Result{}, err
+	}
+
 	buildName := sanitizeFilename(pkg.Package.Name + "-" + pkg.Package.Version)
 	buildDir := filepath.Join(root, "peacock-build", buildName)
 	buildDirInRoot := buildRootInRoot + "/" + buildName

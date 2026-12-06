@@ -138,6 +138,15 @@ friends. The resulting package is copied to
 				fmt.Printf("Skipping %s: manifest does not list flavor %q\n", pkg.Package.Name, flavor)
 				continue
 			}
+			// Catch constraint typos before the rootfs download and package
+			// installs. The version check itself runs inside the root once
+			// its repository metadata is current.
+			if err := native.ValidateConstraints(pkg, flavor); err != nil {
+				return fmt.Errorf("invalid constraints in %s: %w", arg, err)
+			}
+			if cons := pkg.ConstraintsFor(flavor); len(cons) > 0 {
+				fmt.Printf("Constraints (%s): %s\n", flavor, native.FormatConstraints(cons))
+			}
 
 			fmt.Printf("Building %s %s for %s/%s...\n", pkg.Package.Name, pkg.Package.Version, flavor, arch)
 			res, err := native.Build(ctx, pkg, native.Options{
