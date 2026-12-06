@@ -231,7 +231,11 @@ func packageManagerCommand(c Conventions, packages []string) string {
 	case "dnf":
 		return "dnf -y --setopt=install_weak_deps=False install " + args
 	case "xbps":
-		return "xbps-install -S -y " + args
+		// The rootfs archive is dated in the flavor blueprint and can be
+		// behind current repos. Installing into that stale set conflicts
+		// (a newer libuuid breaks the root's util-linux), so update xbps
+		// itself first, then the whole system, before adding build deps.
+		return "xbps-install -Suy xbps && xbps-install -Suy && xbps-install -S -y " + args
 	default:
 		return "false"
 	}
