@@ -36,7 +36,9 @@ func essentials(c Conventions) []string {
 		// in; createrepo_c writes the repo metadata.
 		return []string{"rpm-build", "rpm-sign", "createrepo_c", "findutils", "coreutils", "sed", "grep", "gawk", "tar", "gzip", "patch", "make"}
 	case "xbps":
-		return []string{"xbps", "findutils", "coreutils", "sed", "grep", "gawk", "tar", "gzip", "patch", "make"}
+		// xz/zstd unpack the source archives: Void's minimal rootfs ships
+		// tar but neither decompressor, so `tar -xJf` fails with ENOENT.
+		return []string{"xbps", "findutils", "coreutils", "sed", "grep", "gawk", "tar", "gzip", "xz", "zstd", "patch", "make"}
 	default:
 		return nil
 	}
