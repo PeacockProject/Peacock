@@ -365,7 +365,10 @@ func generateVoid(in recipeInput) (*packagerPlan, error) {
 		"-l", shellQuote(in.License),
 	}
 	if len(in.Depends) > 0 {
-		args = append(args, "-D", shellQuote(strings.Join(in.Depends, ",")))
+		// xbps-create -D takes a blank-separated list. Commas here would be
+		// stored as one giant dependency entry, so only its first element
+		// would ever be resolved.
+		args = append(args, "-D", shellQuote(strings.Join(in.Depends, " ")))
 	}
 	args = append(args, shellQuote(in.StageInRoot))
 	cmd := strings.Join(args, " ")

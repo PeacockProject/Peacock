@@ -347,6 +347,29 @@ func TestGenerateRPMAndVoid(t *testing.T) {
 	}
 }
 
+func TestVoidDependenciesAreBlankSeparated(t *testing.T) {
+	pkg := testPackage(t)
+	pkg.Package.Depends = []string{"foo>=1.0", "bar<2.1"}
+	opts := testOptions(t)
+	buildDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(buildDir, "stage", "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := ConventionsFor("void", "aarch64")
+	in := newRecipeInput(pkg, c, buildDir, "/peacock-build/test", opts)
+	plan, err := generateVoid(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := strings.Join(plan.Commands[0], " ")
+	if !strings.Contains(cmd, "-D 'foo>=1.0 bar<2.1'") {
+		t.Errorf("xbps-create -D must be blank-separated, got: %s", cmd)
+	}
+	if strings.Contains(cmd, "foo>=1.0,bar<2.1") {
+		t.Errorf("xbps-create -D must not be comma-separated: %s", cmd)
+	}
+}
+
 func TestWriteNativeDriver(t *testing.T) {
 	pkg := testPackage(t)
 	buildDir := t.TempDir()
