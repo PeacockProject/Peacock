@@ -49,19 +49,19 @@ func addPort(t *testing.T, root, name string) {
 
 func TestResolveFlashSet_LK2NDBySoc(t *testing.T) {
 	root := flashSetTree(t)
-	addDevicePort(t, root, "xiaomi-daisy", "msm8953")
-	addPort(t, root, "lk2nd-msm8953")
-	addPort(t, root, "prp-xiaomi-daisy")
+	addDevicePort(t, root, "legacy-qcom", "msm8960")
+	addPort(t, root, "lk2nd-msm8960")
+	addPort(t, root, "prp-legacy-qcom")
 
-	set, found := ResolveFlashSet("xiaomi-daisy")
+	set, found := ResolveFlashSet("legacy-qcom")
 	if !found {
 		t.Fatal("ResolveFlashSet() found=false, want true")
 	}
-	if set.Bootloader != "lk2nd-msm8953" {
-		t.Errorf("Bootloader = %q, want lk2nd-msm8953", set.Bootloader)
+	if set.Bootloader != "lk2nd-msm8960" {
+		t.Errorf("Bootloader = %q, want lk2nd-msm8960", set.Bootloader)
 	}
-	if set.Recovery != "prp-xiaomi-daisy" {
-		t.Errorf("Recovery = %q, want prp-xiaomi-daisy", set.Recovery)
+	if set.Recovery != "prp-legacy-qcom" {
+		t.Errorf("Recovery = %q, want prp-legacy-qcom", set.Recovery)
 	}
 }
 
