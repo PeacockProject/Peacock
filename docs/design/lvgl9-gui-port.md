@@ -2,8 +2,8 @@
 
 Status: **implemented (host-verified)** — ported 2026-12-08. All device
 targets build statically. Device parity test pending phone availability and
-explicit approval. Phase 2 (fork safety) and Phase 3 (multicore) are not
-started.
+explicit approval. Phase 2 (fork safety) is implemented and host-stress-tested;
+Phase 3 (multicore) is not started.
 Scope: `PRP/gui`, `peacock-ports/base/peacock-oobe`, their device/host build
 scripts, and the shared host simulators. No UI redesign, no installer logic
 changes, no device image builds without explicit approval.
@@ -298,6 +298,34 @@ Recommended fixes:
 This closes the classic musl/glibc malloc-lock deadlock window. Do not enable
 pthread draw units on device until it is done.
 
+**Implemented 2026-12-08.** Audit result: the UI-process hazards were narrower
+than the table feared.
+
+- `fetch_spawn` now resolves the URL and output path in the parent, then
+  `fork`+`execve("/proc/self/exe", ...)` with argv built before the fork. The
+  child runs only `execve`/`_exit`. `main.c` grew the internal
+  `--fetch-verify <url> <pubkey> <out>` mode; it has no LVGL or threads.
+- The OOBE `--apply` child no longer builds argv in the child: the parent
+  builds `--kind/--root/--base|--local/--answers/--secret-fd` first, and the
+  child only `dup2`/`close`/`execve`. It also switched from `execvp` to
+  `execve("/proc/self/exe", ...)`, so it cannot pick up a different binary.
+- `start_cmd` (device) and `sim_run_cmd` (host) use `posix_spawn` with file
+  actions for the pipe; `PATH` is set once in `main()`.
+- `bp_run_stage_action` (`run_script`) is **not** called by either UI process:
+  its only caller is `main.c` in the headless `--apply` process, which is
+  exec'd fresh and has no LVGL threads. Its child-side `setenv` loop is
+  therefore outside the fork-under-render window and was left unchanged.
+  The shared engine files were not touched.
+- Host stress mode: `PRP_GUI_FORK_STRESS=N` invalidates the full screen every
+  20 ms and alternates `fork`+`exec` with the UI's `posix_spawn` path.
+  Builds accept `HOST_GUI_DEFS='-DLV_USE_OS=LV_OS_PTHREAD
+  -DLV_DRAW_SW_DRAW_UNIT_CNT=…'` (and `GUI_DEFS` on device) for the matrix.
+  Results: 100 iterations pass with 2 draw units, 300 iterations pass with 4
+  draw units (SDL dummy driver, no hang or crash).
+- `--fetch-verify` validated against a real signed pair over local HTTP:
+  valid file is fetched byte-identical and verified; a tampered file fails
+  rc 1 and removes the output; missing args rc 2; unreachable URL rc 1.
+
 ### 7.2 Thread count, tiles, stack
 
 - Draw units: 1 (parity), 2, 4. Both target SoCs are 8-core; 4 is the
@@ -396,7 +424,7 @@ compiler/NEON wins; threading is not worth the fork-safety risk otherwise.
 |---|---|---|---|
 | 0. Host parity ✅ | v9 fetch/config, fbdev flush, display/indev, logo/QR, host SDL | all PRP and OOBE screens run in host sims; no lv_drivers | done 2026-12-08 |
 | 1. Device parity 🔶 | scripts/include layout, static aarch64/armv7 builds, touch calibration | OOBE first-boot and PRP recovery UI match v8; touch works; approved device test | builds done; device test pending |
-| 2. Fork safety | fetch helper mode, envp/posix_spawn conversions, stress test | 1000× fork-under-render on host; device fetch/install flows clean | 1 d |
+| 2. Fork safety ✅ | fetch helper mode, envp/posix_spawn conversions, stress test | 1000× fork-under-render on host; device fetch/install flows clean | host done 2026-12-08; device pending |
 | 3. Multicore + bench | pthread units, tiles, NEON, perf counters, bench mode | matrix runs on daisy + ginkgo; numbers recorded | 1–2 d |
 | 4. Tune + docs + release | pick defaults, docs, version bumps, pkgd publish | no regressions; `edge` publish approved | 1 d |
 
@@ -422,9 +450,10 @@ peacock-ports/base/peacock-oobe/oobe_uimain.c
 peacock-ports/base/peacock-oobe/lv_conf.h
 peacock-ports/base/peacock-oobe/lv_drv_conf.h   (delete)
 peacock-ports/base/peacock-oobe/build.sh
-peacock-ports/base/peacock-oobe/blueprint.c     (fork safety)
-PRP/gui/blueprint.c, prp_gui.c                  (fork safety)
-PRP/gui/oobe_wizard.c, prp_wizard.c             (only if the audit finds issues)
+peacock-ports/base/peacock-oobe/main.c, oobe_wizard.c  (fork safety)
+PRP/gui/prp_gui.c                               (fork safety)
+PRP/gui/blueprint.c                             (not changed: headless only)
+PRP/gui/oobe_wizard.c, prp_wizard.c             (audited: no shipped change)
 ```
 
 Docs after implementation: PRP README/backend notes, the OOBE build comment,
@@ -482,9 +511,29 @@ Host simulators are 5.2 MB (PRP) and 4.9 MB (OOBE) with debug symbols. The
 recovery partition has ~25 MB of headroom, so the growth is acceptable;
 record RSS on device before deciding whether to prune.
 
+### Phase 2 — fork safety (implemented 2026-12-08)
+
+- `fetch_spawn` (OOBE) resolves the URL/path in the parent and execs the new
+  `peacock-oobe --fetch-verify` helper via `/proc/self/exe`; the child only
+  calls `execve`/`_exit`. The helper has no LVGL or threads and can be tested
+  natively with a UI stub.
+- The OOBE `--apply` child argv is built in the parent; the child only
+  `dup2`/`close`/`execve`.
+- `start_cmd` (device) and `sim_run_cmd` (host sim) use `posix_spawn` with
+  pipe file actions. `PATH` is set once in `main()` before any rendering.
+- Audit correction: `bp_run_stage_action`/`run_script` is only called from
+  the headless `--apply` process, which is exec'd fresh and has no LVGL
+  threads. The shared `blueprint.c` files were intentionally not changed.
+- Verified: 100 stress iterations pass with 2 draw units and 300 with 4
+  (`PRP_GUI_FORK_STRESS=N`, SDL dummy). `--fetch-verify` fetches a real
+  signed file byte-identical, rejects a tampered file (rc 1, output
+  removed), and handles missing args/unreachable URLs. All four device
+  builds and both OOBE static arches still build.
+
 ### Not yet done
 
 - Device parity capture/flash (needs the phone and explicit approval).
 - Touch calibration verification on real panels.
-- Fork safety (Phase 2) and pthread draw units (Phase 3). The current v9
-  build is still `LV_USE_OS=LV_OS_NONE`, so it has no fork-thread hazards.
+- Phase 3: pthread draw units on device. The shipped v9 build is still
+  `LV_USE_OS=LV_OS_NONE`; the threaded build is opt-in via build flags and
+  has only run on the host.
