@@ -20,6 +20,14 @@ Supersedes: the Arch/ALARM-rootfs + pacman build environment, pacman-DB
 filtering in the sandbox, and binary repacks of distro packages as build
 dependencies.
 
+> **Current channel (2026-12-08):** the legacy `/peacock` and `/stable`
+> genmirror trees referenced throughout this document have been removed.
+> `edge` is the only served channel: `/edge/{x86_64,aarch64,images}`,
+> `/blueprints/edge`, `/flavors/edge`, and `/firmware/edge`. Older
+> `/peacock` and `/stable` URLs below are preserved as historical build
+> records; the published `peacock/rootfs` snapshots were also removed, so
+> build a rootfs locally under `/var/lib/peacock/rootfs/`.
+
 ## 1. Problem
 
 PeacockOS could not build itself. The base layer was assembled from packages
@@ -1859,8 +1867,9 @@ Removed on 2026-12-02:
   `tools/pkgd/feather-jail`;
 - stale `service/worker.py.bak-*` and `bin/*.bak-*` copies.
 
-`pkgd` accepts only feather paths and the `peacock`, `stable`, and `testing`
-channels; the queue schema only accepts `kind='feather'`.
+`pkgd` accepts only feather paths; the queue schema only accepts
+`kind='feather'`. At the time it also accepted the `peacock`, `stable`, and
+`testing` channels; only `edge` remains today (see the note at the top).
 
 Rollback archives:
 
@@ -2333,10 +2342,11 @@ The live queue was migrated to schema version 2: the `jobs.kind` check now
 accepts only `'feather'`, and all 14 feather jobs were preserved (a
 pre-migration copy is at `state/pkgd.sqlite.pre-migration-20261202`).
 `pkgd` was restarted and rejects `/native/...` paths with 404 and removed
-channels with 422, while `/peacock/aarch64/<package>` and `/stable/aarch64/`
-still parse and enqueue. The aarch64 repository and `20261202-1` rootfs were
-re-verified after publication. Rollback archives and their hashes are listed
-in section 19.
+channels with 422; at the time `/peacock/aarch64/<package>` and
+`/stable/aarch64/` still parsed and enqueued. Those trees were removed from
+genmirror on 2026-12-08, so only `edge` is accepted now. The aarch64
+repository and `20261202-1` rootfs were re-verified after publication.
+Rollback archives and their hashes are listed in section 19.
 
 ## Appendix A — Bootstrap runbook commands
 

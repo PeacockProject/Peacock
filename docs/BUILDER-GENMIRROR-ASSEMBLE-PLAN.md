@@ -111,7 +111,7 @@ Concrete library work:
 
 1. **`internal/assemble`**
    - Package-set resolver shared conceptually with `prp-install` (Go port of the set rules, or a small shared spec file later).
-   - Genmirror URL/channel config (default `https://genmirror.peacockos.org`, channel `stable`).
+   - Genmirror URL/channel config (default `https://genmirror.peacockos.org`, channel `edge`).
    - Cache under a cross-platform work dir (e.g. user cache, not only `~/.local/var/peacock` on Unix — define Win/mac paths).
 2. **Verify + extract**
    - Prefer calling shipped `ftr` for install/sync so on-device and desktop stay identical.
@@ -145,10 +145,10 @@ Concrete library work:
 Before Assemble is useful for a device:
 
 - [ ] Complete signed set: `peacock-base`, `device-<codename>`, flavor bases, any required firmware/boot packages
-- [ ] Stable index layout under genmirror (document exact paths; today at least `stable/<arch>/` exists)
+- [ ] Edge index layout under genmirror (document exact paths; currently `edge/<arch>/index.toml`)
 - [ ] Flash-set (or equivalent boot + system images) published per device where “one click flash” is promised
 - [ ] Trust anchor distributed with the app (and updatable carefully)
-- [ ] Channel story: `stable` for UI default; optional `testing` later
+- [ ] Channel story: `edge` for UI default; optional `testing` later
 
 Incomplete devices: show in catalog as “not published” rather than offering compile.
 
