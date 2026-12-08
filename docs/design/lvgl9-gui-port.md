@@ -179,24 +179,31 @@ the benchmark says the flush is the bottleneck.
 
 ### Touch
 
-Keep the existing device pickers (`prp_touch.c`, `pick_power_event`), but
-replace the lv_drivers evdev registration with:
+v9's `lv_evdev` driver reads `EVIOCGABS`, maps `[min,max]` onto the display's
+logical resolution, and treats any `ABS_MT_TRACKING_ID != -1` as pressed. The
+device pickers (`prp_touch.c`, `pick_power_event`) are unchanged.
+
+**Device finding (daisy, Goodix):** `EVIOCGABS` advertises `0..4095` on both
+axes, but the driver emits **panel pixels** (`0..1079`, `0..2279`). LVGL's
+default calibration therefore compressed every tap into the top-left quarter,
+so the splash's Continue button never fired. v8 had the same quirk and worked
+around it by dividing by the DPI factor. v9 pins the input range to the real
+panel size after creating the indev:
 
 ```c
 lv_indev_t *indev = lv_evdev_create(LV_INDEV_TYPE_POINTER, ev_path);
 if(indev) {
-    /* v9 auto-detects ABS_X/ABS_Y ranges; if the panel only exposes
-       ABS_MT_POSITION_X/Y, read those ranges with EVIOCGABS and call: */
-    lv_evdev_set_calibration(indev, min_x, min_y, max_x, max_y);
+    lv_indev_set_display(indev, disp);
+    lv_evdev_set_calibration(indev, 0, 0, (int)fb.width - 1, (int)fb.height - 1);
 }
 ```
 
-v9 evdev already maps raw min/max into `disp->hor_res`/`ver_res`, so the
-`g_touch_div` division and `evdev_root_x/y` globals can be deleted. This
-also removes the `ABS_MT_TRACKING_ID != 0` build patch: v9 treats any
-`!= -1` tracking id as pressed. The one open question is MT-only panels; the
-device probe will confirm whether `ABS_X`/`ABS_Y` exist (the picker already
-scored on that), and the explicit calibration call above is the fallback.
+This is applied in both PRP (`prp_gui.c`) and OOBE (`oobe_uimain.c`), including
+the late-attach path. v9 already maps the range onto logical `disp->hor_res` /
+`ver_res`, so the old `g_touch_div` division and `evdev_root_x/y` globals are
+gone. A USB panel that genuinely reports 0..4095 would need its own range; all
+four Android targets are expected to report panel pixels, which is what v8
+assumed as well.
 
 ### Logo / QR
 
@@ -530,10 +537,37 @@ record RSS on device before deciding whether to prune.
   removed), and handles missing args/unreachable URLs. All four device
   builds and both OOBE static arches still build.
 
+### Device validation — xiaomi-daisy (2026-12-08)
+
+- Booted the existing v8 PRP recovery via `fastboot oem recovery` (no flash).
+  Captured the v8 PRP baseline first: 567,792 B, sha
+  `37edf4b609da0da2bf59d4536e443fdd93c705181687caaf112fe6c9c1665f85`,
+  screenshot `/tmp/opencode/prp-v8-baseline.png`.
+- Ran the v9 PRP parity binary from `/tmp` against the live recovery. The
+  splash renders with the PNG logo, `RECOVERY ENVIRONMENT`, body text, and
+  Continue; first frame takes ~8 s because `prp_ui_build()` (target
+  enumeration + logo decode) runs before `lv_refr_now(disp)`.
+- Touch: taps were received but mapped into the top-left quarter because the
+  Goodix driver emits panel pixels while advertising 0..4095. After the
+  panel-pixel calibration fix above, Continue dismisses the splash and
+  menu/output navigation responds. Confirmed with a 1080×2280 fb0 capture
+  (`/tmp/opencode/prp-v9-touch-ok.png`).
+- Final v9 parity PRP: 765,960 B, sha
+  `f58c5d744c37b7f6dcb23b4615900449bc4dd50ca56151db8c2a32f5776177f3`
+  (v8: 567,792 B, +34.9%). OOBE aarch64: 737,800 B, sha
+  `8a53d1cc9a098129774efb7aeec331c78b6b33541a915301b5a8cb1be8c2c970`
+  (v8: 524,832 B, +40.6%).
+- No image was flashed. Rebooting from recovery returned to the installed
+  PeacockOS (kernel `6.16.3-msm8953`, flavor `kali`, SSH :2222 verified).
+- The OOBE UI itself was not run on the installed OS in this pass; its
+  calibration call shares the validated PRP code path.
+
 ### Not yet done
 
-- Device parity capture/flash (needs the phone and explicit approval).
-- Touch calibration verification on real panels.
+- OOBE UI touch validation on the installed OS (first boot already done on
+  this device, so a re-run needs a throwaway userdata/first-boot path).
+- Flash a v9 recovery image (not approved; the parity test ran from `/tmp`).
 - Phase 3: pthread draw units on device. The shipped v9 build is still
   `LV_USE_OS=LV_OS_NONE`; the threaded build is opt-in via build flags and
-  has only run on the host.
+  has only run on the host. The first device threaded test will use 2 draw
+  units; the final default comes from the 1/2/4 units × 2/4/8 tiles matrix.
