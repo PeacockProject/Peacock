@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"peacock/internal/adb"
 	"peacock/internal/builder"
 	"peacock/internal/runner"
 )
@@ -207,4 +208,15 @@ func FlashDetect(root, tool string) ([]string, error) {
 		runner.Logf("flash: fastboot devices (no match): %q\n", raw)
 	}
 	return serials, nil
+}
+
+// ADBClient returns an adb client for the flash environment: host adb when
+// root is empty, otherwise the chroot's adb with USB devices bind-mounted for
+// the duration of each command. Watchers and bindings use this so ADB queries
+// see the same device nodes as the flasher.
+func ADBClient(root string) *adb.Client {
+	if strings.TrimSpace(root) == "" {
+		return adb.NewHost()
+	}
+	return adb.NewChroot(root, func() (func(), error) { return mountUSB(root) })
 }

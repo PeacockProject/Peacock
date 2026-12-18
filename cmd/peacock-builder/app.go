@@ -9,7 +9,14 @@ package main
 
 import (
 	"context"
+	"io"
+	"path/filepath"
 	"sync"
+
+	"peacock/internal/adb"
+	"peacock/internal/catalog"
+	"peacock/internal/devicewatch"
+	"peacock/internal/prp"
 )
 
 // App holds the Wails runtime context plus per-build cancellation
@@ -42,13 +49,56 @@ type App struct {
 	// other tabs (Host check, device picker) even if builds can't
 	// run yet.
 	privilegeErr string
+
+	// Device hub state. The watcher polls USB transports in the background
+	// and pushes debounced devicewatch.DeviceState snapshots via device:state.
+	deviceMu      sync.RWMutex
+	deviceState   devicewatch.DeviceState
+	watcherCancel context.CancelFunc
+
+	// Signed genmirror catalog. catalogClient may be nil when the trust anchor
+	// is missing; catalogErr explains why.
+	catalogMu        sync.RWMutex
+	catalogClient    *catalog.Client
+	catalogErr       string
+	catalogData      *catalog.Catalog
+	catalogRefreshMu sync.Mutex
+
+	// Flash chroot / adb clients shared by the watcher and StartFlashPRP.
+	adbMu        sync.Mutex
+	adbClient    *adb.Client
+	adbChecked   bool
+	flashProvMu  sync.Mutex
+	flashProvErr string
+
+	// In-flight PRP flash recipes keyed by task id.
+	flashTaskMu sync.Mutex
+	flashTasks  map[string]context.CancelFunc
+
+	// Catalog port mapping for MinKernel fastboot. MinKernel's product string
+	// does not identify the model, so the watcher combines the serial-keyed
+	// hint with the flash session to match fastboot back to a catalog port.
+	minkernelHints *minkernelHintStore
+
+	// Live PRP control session and pending daemon prompts.
+	prpMu       sync.Mutex
+	prpClient   *prp.Client
+	prpSnapshot *prp.Snapshot
+	promptMu    sync.Mutex
+	prompts     map[string]chan prp.PromptAnswer
+
+	prpLogMu   sync.Mutex
+	prpLogFile io.WriteCloser
 }
 
 // NewApp returns a fresh App. The Wails context is filled in by
 // startup once the runtime spins up.
 func NewApp() *App {
 	return &App{
-		builds: make(map[string]context.CancelFunc),
+		builds:         make(map[string]context.CancelFunc),
+		flashTasks:     make(map[string]context.CancelFunc),
+		prompts:        make(map[string]chan prp.PromptAnswer),
+		minkernelHints: newMinkernelHintStore(filepath.Join(defaultWorkDir(), "minkernel-hints.json")),
 	}
 }
 
@@ -66,6 +116,33 @@ func (a *App) startup(ctx context.Context) {
 	if err := EnsureBuildPrivileges(ctx); err != nil {
 		a.privilegeErr = err.Error()
 	}
+	a.initDeviceServices()
+}
+
+// shutdown tears down background watchers and live device sessions when
+// Wails closes the window.
+func (a *App) shutdown(ctx context.Context) {
+	if a.watcherCancel != nil {
+		a.watcherCancel()
+	}
+	a.flashTaskMu.Lock()
+	for id, cancel := range a.flashTasks {
+		cancel()
+		delete(a.flashTasks, id)
+	}
+	a.flashTaskMu.Unlock()
+	a.prpMu.Lock()
+	client := a.prpClient
+	a.prpMu.Unlock()
+	if client != nil {
+		_ = client.Close()
+	}
+	a.prpLogMu.Lock()
+	if a.prpLogFile != nil {
+		_ = a.prpLogFile.Close()
+		a.prpLogFile = nil
+	}
+	a.prpLogMu.Unlock()
 }
 
 // PrivilegeError returns the message stashed by startup when

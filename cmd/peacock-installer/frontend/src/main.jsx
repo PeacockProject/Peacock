@@ -1,4 +1,4 @@
-/* main.jsx — ReactDOM mount.
+/* main.jsx: ReactDOM mount.
  *
  * Mirrors peacock-builder's main.jsx; the only divergence is App.jsx,
  * which here mounts only the install flow (no BuildFlow / Home tile

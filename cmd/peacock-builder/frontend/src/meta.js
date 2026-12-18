@@ -1,4 +1,4 @@
-/* meta.js — app-wide constants shared by both frontends.
+/* meta.js: app-wide constants shared by both frontends.
  *
  * APP_VERSION is the single source of truth for the version string shown
  * in the UI (Home kicker, status bars, the installer rail). Bump it here

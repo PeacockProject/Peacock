@@ -1,4 +1,4 @@
-/* shared.jsx — PeacockBuilder shared atoms + shell */
+/* shared.jsx: PeacockBuilder shared atoms + shell */
 import React from "react";
 
 const PKBASE = import.meta.env.BASE_URL;
@@ -17,132 +17,96 @@ export function PK({ src, className = "", style }) {
       if (s) { s.removeAttribute("width"); s.removeAttribute("height"); }
     };
     if (__cache[src]) apply(__cache[src]);
-    else fetch(src).then(r => r.text()).then(t => { __cache[src] = t; apply(t); });
+    else fetch(src).then(r => r.text()).then(t => { __cache[src] = t; apply(t); }).catch(() => {});
     return () => { alive = false; };
   }, [src]);
-  return <div ref={ref} className={"pkw " + className} style={style} />;
+  return <span ref={ref} className={"pkw " + className} style={style} aria-hidden="true" />;
 }
 
-export const Geo = ({ s }) => <span className={"gi" + (s ? " " + s : "")} />;
-
-/* keyActivate — shared Enter/Space → click adapter so the div-based
- * interactive atoms below behave like real buttons for keyboard users. */
-function keyActivate(onClick) {
-  return (e) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
-    if (onClick) onClick(e);
-  };
-}
-
-export function Btn({ variant = "ghost", cap, ar, sub, onClick, disabled, children, style }) {
+export function Btn({
+  variant = "secondary",
+  cap,
+  sub,
+  onClick,
+  disabled,
+  children,
+  style,
+  type = "button",
+  ariaLabel,
+  title,
+}) {
+  const cls = variant === "grad" ? "primary" : variant;
   return (
-    <div className={"btn " + variant} role="button" tabIndex={disabled ? -1 : 0}
-      aria-disabled={disabled || undefined}
-      onClick={disabled ? null : onClick}
-      onKeyDown={disabled ? null : keyActivate(onClick)}
-      disabled={disabled || undefined} style={style}>
+    <button
+      type={type}
+      className={"btn " + cls}
+      onClick={disabled ? undefined : onClick}
+      disabled={!!disabled}
+      style={style}
+      aria-label={ariaLabel}
+      title={title}
+    >
       <span className="lab">{children}{sub ? <small>{sub}</small> : null}</span>
-      {ar ? <span className="ar">{ar}</span> : null}
       {cap ? <span className="cap">{cap}</span> : null}
+    </button>
+  );
+}
+
+export const Toggle = ({ on, onClick, label, disabled }) => (
+  <button
+    type="button"
+    className={"toggle" + (on ? " on" : "")}
+    role="switch"
+    aria-checked={!!on}
+    aria-label={label || "Toggle setting"}
+    disabled={!!disabled}
+    onClick={disabled ? undefined : onClick}
+  >
+    <span className="toggle-track" aria-hidden="true"><span className="toggle-knob" /></span>
+  </button>
+);
+
+export const Head = ({ t, s }) => (
+  <header className="step-head">
+    <h1 className="mtitle">{t}</h1>
+    {s ? <p className="msub">{s}</p> : null}
+  </header>
+);
+
+export function ErrorDetails({ text }) {
+  if (!text) return null;
+  return (
+    <details className="tech-details">
+      <summary>Show error details</summary>
+      <p>{String(text)}</p>
+    </details>
+  );
+}
+
+export function WaitingIndicator({ label }) {
+  return (
+    <div className="waiting" role="status" aria-live="polite">
+      <span className="activity-mark" aria-hidden="true" />
+      <span>{label}</span>
     </div>
   );
 }
-
-export const Toggle = ({ on, onClick }) => (
-  <div className={"toggle" + (on ? " on" : "")} role="switch" aria-checked={!!on}
-    tabIndex={0} onClick={onClick} onKeyDown={keyActivate(onClick)} />
-);
-
-/* motion: useLoaded flips true on the frame after mount (capture-safe entrance) */
-export function useLoaded() {
-  const [on, setOn] = React.useState(false);
-  React.useEffect(() => {
-    let r2;
-    const r1 = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => setOn(true)); });
-    return () => { cancelAnimationFrame(r1); if (r2) cancelAnimationFrame(r2); };
-  }, []);
-  return on;
-}
-
-export function Reveal({ children, className = "", style, delay = 0, y = 10, dur = 520 }) {
-  const on = useLoaded();
-  return (
-    <div className={className} style={{
-      ...(style || {}),
-      opacity: on ? 1 : 0,
-      transform: on ? "none" : `translateY(${y}px)`,
-      transition: `opacity ${dur}ms cubic-bezier(.2,.7,.2,1) ${delay}ms, transform ${dur}ms cubic-bezier(.2,.7,.2,1) ${delay}ms`,
-    }}>{children}</div>
-  );
-}
-
-export const Head = ({ c, t, s }) => (
-  <div className="mhead"><div className="mcount">{c}</div><div className="mtitle">{t}</div><div className="msub">{s}</div></div>
-);
-export const SRow = ({ k, v }) => <div className="srow"><span className="sk">{k}</span><span className="sv">{v}</span></div>;
-export const Field = ({ l, sub, children }) => (
-  <div className="field"><div className="fl">{l}{sub ? <small>{sub}</small> : null}</div><div>{children}</div></div>
-);
-export const Seg = ({ v, set, opts, dis = [] }) => (
-  <div className="seg">{opts.map(o => (
-    <div key={o} className={"sg" + (v === o ? " on" : "")} data-dis={dis.includes(o) ? "" : undefined} onClick={() => set(o)}>{o}</div>
-  ))}</div>
-);
-
-const TBC = () => <span className="ctr"><span className="c" /><span className="c" /><span className="c" /></span>;
 
 export function AppShell({ title, status, appClass, children }) {
   return (
     <div className={"app " + (appClass || "")}>
-      <div className="tbar">
-        <PK src={HEAD} className="mk pkgrad" />
-        <span className="ttl">{title}</span>
-        <TBC />
-      </div>
-      <div className="stage">{children}</div>
-      <div className="sbar">{status}</div>
+      <a className="skip" href="#main-content">Skip to main content</a>
+      <header className="topbar">
+        <div className="topbar-in">
+          <span className="brand">
+            <PK src={HEAD} className="brand-mark" />
+            <span className="brand-name">PeacockOS</span>
+          </span>
+          <span className="topbar-title">{title}</span>
+        </div>
+      </header>
+      <main className="stage" id="main-content" tabIndex={-1}>{children}</main>
+      <footer className="sbar" aria-label="Application status"><div className="sbar-in">{status}</div></footer>
     </div>
   );
-}
-
-/* ---- basic/advanced mode toggle (persisted, used by wizard steps) ----
- * useMode returns [mode, toggle, setMode]. Persisted to localStorage under
- * "pb:mode". Default "basic" so newcomers get the hand-holding flow.
- * Sibling step components consume `mode` as a prop. */
-export function useMode() {
-  const [mode, setMode] = React.useState(() => {
-    try { return localStorage.getItem("pb:mode") === "advanced" ? "advanced" : "basic"; }
-    catch { return "basic"; }
-  });
-  React.useEffect(() => {
-    try { localStorage.setItem("pb:mode", mode); } catch { /* ignore */ }
-  }, [mode]);
-  const toggle = React.useCallback(() => setMode(m => m === "advanced" ? "basic" : "advanced"), []);
-  return [mode, toggle, setMode];
-}
-
-/* Small pill chip used in the wizard top-right corner. */
-export function ModeChip({ mode, onClick }) {
-  const on = mode === "advanced";
-  return (
-    <div className={"modechip" + (on ? " on" : "")} role="button" tabIndex={0}
-      aria-pressed={on} onClick={onClick} onKeyDown={keyActivate(onClick)}
-      title={on ? "Showing every option" : "Show every option"}>
-      <span className="dot" />Advanced
-    </div>
-  );
-}
-
-/* keyboard shortcut hook */
-export function useKeys(map) {
-  React.useEffect(() => {
-    const h = (e) => {
-      if (e.target && /input|textarea/i.test(e.target.tagName)) return;
-      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      if (map[k]) { e.preventDefault(); map[k](); }
-    };
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, [map]);
 }

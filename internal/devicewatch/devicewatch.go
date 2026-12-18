@@ -1,0 +1,528 @@
+package devicewatch
+
+// devicewatch.go — polls USB/ADB/fastboot/PRP transports and emits a
+// debounced, catalog-enriched DeviceState.
+//
+// Priority when several transports are visible:
+//
+//	prp > adb > adb_unauthorized > fastboot > mtp > none
+//
+// Probes are tried in that order and the first hit wins, which also keeps the
+// watcher from spawning unnecessary chroot probes once ADB answers.
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"peacock/internal/adb"
+	"peacock/internal/catalog"
+	"peacock/internal/minkernel"
+)
+
+// State names match the plan's DTO.
+const (
+	StateNone            = "none"
+	StateMTP             = "mtp"
+	StateADBUnauthorized = "adb_unauthorized"
+	StateADB             = "adb"
+	StateFastboot        = "fastboot"
+	StatePRP             = "prp"
+)
+
+// Unlock values.
+const (
+	UnlockLocked   = "locked"
+	UnlockUnlocked = "unlocked"
+	UnlockUnknown  = "unknown"
+)
+
+// MTPInfo is the USB descriptor view of an MTP-mode device.
+type MTPInfo struct {
+	VID          string `json:"vid"`
+	PID          string `json:"pid"`
+	Manufacturer string `json:"manufacturer"`
+	Product      string `json:"product"`
+	Serial       string `json:"serial,omitempty"`
+	MTPInterface bool   `json:"mtpInterface"`
+}
+
+// FastbootInfo is what the bootloader reports.
+type FastbootInfo struct {
+	Serial      string `json:"serial"`
+	Product     string `json:"product"`
+	Unlocked    string `json:"unlocked"`
+	CurrentSlot string `json:"currentSlot,omitempty"`
+	Minkernel   bool   `json:"minkernel"`
+}
+
+// PRPInfo is a reachable recovery-side agent.
+type PRPInfo struct {
+	Address    string `json:"address"`
+	Banner     string `json:"banner,omitempty"`
+	Dropbear   bool   `json:"dropbear"`
+	Codename   string `json:"codename,omitempty"`
+	Port       string `json:"port,omitempty"`
+	Name       string `json:"name,omitempty"`
+	PRPVersion string `json:"prpVersion,omitempty"`
+	Channel    string `json:"channel,omitempty"`
+}
+
+// DeviceState is the JSON DTO emitted as `device:state`.
+type DeviceState struct {
+	State          string        `json:"state"`
+	Serial         string        `json:"serial"`
+	Manufacturer   string        `json:"manufacturer"`
+	Model          string        `json:"model"`
+	Codename       string        `json:"codename"`
+	AndroidVersion string        `json:"androidVersion"`
+	Unlock         string        `json:"unlock"`
+	MTP            *MTPInfo      `json:"mtp,omitempty"`
+	Fastboot       *FastbootInfo `json:"fastboot,omitempty"`
+	PRP            *PRPInfo      `json:"prp,omitempty"`
+	MatchedPort    string        `json:"matchedPort"`
+	Supported      bool          `json:"supported"`
+	Error          string        `json:"error,omitempty"`
+}
+
+// ADBProbe is the subset of internal/adb the watcher needs.
+type ADBProbe interface {
+	Devices(ctx context.Context) ([]adb.Device, error)
+	Props(ctx context.Context, serial string) (map[string]string, error)
+}
+
+// FastbootProbe abstracts fastboot discovery + getvar.
+type FastbootProbe interface {
+	Devices(ctx context.Context) ([]string, error)
+	GetVar(ctx context.Context, serial, key string) (string, error)
+}
+
+// PRPProbe reports a PRP recovery agent reachable over USB networking.
+type PRPProbe interface {
+	Probe(ctx context.Context) (*PRPInfo, error)
+}
+
+// MTPProbe reports an MTP/Android USB device.
+type MTPProbe interface {
+	Probe(ctx context.Context) (*MTPInfo, error)
+}
+
+// Watcher aggregates probes and emits debounced state transitions.
+type Watcher struct {
+	ADB        ADBProbe
+	Fastboot   FastbootProbe
+	PRP        PRPProbe
+	MTP        MTPProbe
+	Catalog    func() *catalog.Catalog
+	PRPDetails func() *PRPInfo
+	// MinkernelHint maps a MinKernel fastboot serial to the catalog port last
+	// pushed to it. The MinKernel product string is shared across devices, so
+	// this hint (or a serial-derived codename) identifies the catalog port.
+	MinkernelHint func(serial string) string
+	Interval      time.Duration
+	Debounce      time.Duration
+	OnState       func(DeviceState)
+
+	nowFn func() time.Time
+
+	mu           sync.Mutex
+	hasEmitted   bool
+	emittedFP    string
+	last         DeviceState
+	pendingSet   bool
+	pendingFP    string
+	pendingSince time.Time
+}
+
+// NewWatcher returns a watcher with production defaults.
+func NewWatcher() *Watcher {
+	return &Watcher{
+		Interval: time.Second,
+		Debounce: 700 * time.Millisecond,
+		nowFn:    time.Now,
+	}
+}
+
+func (w *Watcher) now() time.Time {
+	if w.nowFn != nil {
+		return w.nowFn()
+	}
+	return time.Now()
+}
+
+// Run polls until ctx is cancelled. Each Step may emit OnState at most once
+// per stable state change.
+func (w *Watcher) Run(ctx context.Context) {
+	interval := w.Interval
+	if interval <= 0 {
+		interval = time.Second
+	}
+	w.Step(ctx)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			w.Step(ctx)
+		}
+	}
+}
+
+// Step probes once and applies the debounce filter. It returns the currently
+// emitted state and whether this call emitted a new transition.
+func (w *Watcher) Step(ctx context.Context) (DeviceState, bool) {
+	cand := w.ProbeOnce(ctx)
+	fp := stateFingerprint(cand)
+	now := w.now()
+
+	var emit *DeviceState
+	w.mu.Lock()
+	if w.hasEmitted && fp == w.emittedFP {
+		w.pendingSet = false
+		w.pendingFP = ""
+		last := w.last
+		w.mu.Unlock()
+		return last, false
+	}
+	if !w.pendingSet || w.pendingFP != fp {
+		w.pendingFP = fp
+		w.pendingSince = now
+		w.pendingSet = true
+	}
+	if w.Debounce <= 0 || now.Sub(w.pendingSince) >= w.Debounce {
+		w.emittedFP = fp
+		w.last = cand
+		w.hasEmitted = true
+		w.pendingSet = false
+		w.pendingFP = ""
+		cp := cand
+		emit = &cp
+	}
+	last := w.last
+	w.mu.Unlock()
+
+	if emit != nil {
+		if w.OnState != nil {
+			w.OnState(*emit)
+		}
+		return *emit, true
+	}
+	return last, false
+}
+
+// LastState returns the last emitted state (zero value before the first emit).
+func (w *Watcher) LastState() DeviceState {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.last
+}
+
+// ProbeOnce performs a single raw probe pass without debouncing.
+func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
+	var errs []string
+
+	if w.PRP != nil {
+		info, err := w.PRP.Probe(ctx)
+		if err == nil && info != nil {
+			if info.Address == "" {
+				info.Address = "172.16.42.1:22"
+			}
+			if w.PRPDetails != nil {
+				if d := w.PRPDetails(); d != nil {
+					mergePRPDetails(info, d)
+				}
+			}
+			st := DeviceState{
+				State:       StatePRP,
+				Serial:      info.Address,
+				Codename:    info.Codename,
+				Unlock:      UnlockUnknown,
+				PRP:         info,
+				MatchedPort: info.Port,
+			}
+			w.enrich(&st, info.Codename, "", "", "")
+			return st
+		}
+		if err != nil {
+			errs = append(errs, "prp: "+err.Error())
+		}
+	}
+
+	if w.ADB != nil {
+		devs, err := w.ADB.Devices(ctx)
+		if err != nil {
+			errs = append(errs, "adb: "+err.Error())
+		} else {
+			for _, d := range devs {
+				if d.State != "device" {
+					continue
+				}
+				st := DeviceState{
+					State:  StateADB,
+					Serial: d.Serial,
+					Unlock: UnlockUnknown,
+				}
+				props, perr := w.ADB.Props(ctx, d.Serial)
+				if perr != nil {
+					st.Error = "adb props: " + perr.Error()
+					props = nil
+				}
+				codename := firstNonEmpty(props["ro.product.device"], props["ro.product.vendor.device"])
+				hardware := props["ro.boot.hardware"]
+				product := props["ro.product.name"]
+				st.Manufacturer = strings.TrimSpace(props["ro.product.manufacturer"])
+				st.Model = strings.TrimSpace(props["ro.product.model"])
+				st.Codename = codename
+				st.AndroidVersion = strings.TrimSpace(props["ro.build.version.release"])
+				st.Unlock = unlockFromProps(props)
+				if st.Model == "" {
+					st.Model = d.Model
+				}
+				if st.Codename == "" {
+					st.Codename = d.Device
+				}
+				w.enrich(&st, codename, product, hardware, "")
+				return st
+			}
+			for _, d := range devs {
+				if d.State != "unauthorized" {
+					continue
+				}
+				st := DeviceState{
+					State:  StateADBUnauthorized,
+					Serial: d.Serial,
+					Unlock: UnlockUnknown,
+				}
+				if d.Model != "" {
+					st.Model = d.Model
+				}
+				return st
+			}
+		}
+	}
+
+	if w.Fastboot != nil {
+		serials, err := w.Fastboot.Devices(ctx)
+		if err != nil {
+			errs = append(errs, "fastboot: "+err.Error())
+		} else if len(serials) > 0 {
+			serial := serials[0]
+			fb := &FastbootInfo{Serial: serial, Unlocked: UnlockUnknown}
+			if out, gerr := w.Fastboot.GetVar(ctx, serial, "product"); gerr == nil {
+				fb.Product = ParseFastbootValue(out, "product")
+				if fb.Product == "" {
+					fb.Product = minkernel.ParseFastbootProduct(out)
+				}
+			}
+			if out, gerr := w.Fastboot.GetVar(ctx, serial, "unlocked"); gerr == nil {
+				fb.Unlocked = ParseFastbootUnlocked(out)
+			}
+			if out, gerr := w.Fastboot.GetVar(ctx, serial, "current-slot"); gerr == nil {
+				fb.CurrentSlot = ParseFastbootValue(out, "current-slot")
+			}
+			fb.Minkernel = minkernel.IsProduct(fb.Product) || minkernel.IsSerial(serial)
+			st := DeviceState{
+				State:    StateFastboot,
+				Serial:   serial,
+				Codename: fb.Product,
+				Unlock:   fb.Unlocked,
+				Fastboot: fb,
+			}
+			w.enrich(&st, fb.Product, fb.Product, "", "")
+			return st
+		}
+	}
+
+	if w.MTP != nil {
+		info, err := w.MTP.Probe(ctx)
+		if err != nil {
+			errs = append(errs, "mtp: "+err.Error())
+		} else if info != nil {
+			st := DeviceState{
+				State:        StateMTP,
+				Serial:       info.Serial,
+				Manufacturer: info.Manufacturer,
+				Model:        info.Product,
+				Unlock:       UnlockUnknown,
+				MTP:          info,
+			}
+			w.enrich(&st, "", "", "", info.VID)
+			return st
+		}
+	}
+
+	st := DeviceState{State: StateNone, Unlock: UnlockUnknown}
+	if len(errs) > 0 {
+		st.Error = strings.Join(errs, "; ")
+	}
+	return st
+}
+
+func mergePRPDetails(dst, src *PRPInfo) {
+	if src.Address != "" {
+		dst.Address = src.Address
+	}
+	if src.Banner != "" {
+		dst.Banner = src.Banner
+	}
+	if src.Codename != "" {
+		dst.Codename = src.Codename
+	}
+	if src.Port != "" {
+		dst.Port = src.Port
+	}
+	if src.Name != "" {
+		dst.Name = src.Name
+	}
+	if src.PRPVersion != "" {
+		dst.PRPVersion = src.PRPVersion
+	}
+	if src.Channel != "" {
+		dst.Channel = src.Channel
+	}
+}
+
+func (w *Watcher) enrich(st *DeviceState, codename, product, hardware, vid string) {
+	var cat *catalog.Catalog
+	if w.Catalog != nil {
+		cat = w.Catalog()
+	}
+	if cat == nil {
+		if st.State == StatePRP && st.PRP != nil && st.PRP.Port != "" {
+			st.MatchedPort = st.PRP.Port
+		}
+		return
+	}
+	var matched *catalog.Device
+	switch st.State {
+	case StatePRP:
+		port := ""
+		codenamePRP := ""
+		if st.PRP != nil {
+			port = st.PRP.Port
+			codenamePRP = st.PRP.Codename
+		}
+		if port != "" {
+			matched = cat.FindByPort(port)
+		}
+		if matched == nil {
+			matched = cat.Match(catalog.MatchInput{Port: port, Codename: firstNonEmpty(codenamePRP, codename)})
+		}
+	case StateADB:
+		matched = cat.Match(catalog.MatchInput{Codename: codename, Product: product, Hardware: hardware})
+	case StateFastboot:
+		if st.Fastboot != nil && st.Fastboot.Minkernel {
+			matched = w.matchMinkernelFastboot(cat, st)
+		} else {
+			matched = cat.Match(catalog.MatchInput{Codename: codename, Product: product, Hardware: hardware})
+		}
+	case StateMTP:
+		matched = cat.Match(catalog.MatchInput{USBVID: vid})
+	default:
+		return
+	}
+	if matched == nil {
+		return
+	}
+	st.MatchedPort = matched.Port
+	st.Supported = matched.FlashMethod != "qemu"
+	if st.Manufacturer == "" {
+		st.Manufacturer = matched.Manufacturer
+	}
+	if st.Model == "" && st.State != StatePRP {
+		st.Model = matched.Name
+	}
+	if st.State == StatePRP && st.PRP != nil {
+		if st.PRP.Codename == "" {
+			st.PRP.Codename = matched.Port
+		}
+		if st.PRP.Port == "" {
+			st.PRP.Port = matched.Port
+		}
+		if st.PRP.Name == "" {
+			st.PRP.Name = matched.Name
+		}
+		if st.Codename == "" {
+			st.Codename = matched.Port
+		}
+	}
+}
+
+// matchMinkernelFastboot resolves a MinKernel fastboot device to a catalog
+// port. The MinKernel product string is the same across models, so it cannot
+// match by codename directly. A serial-derived codename (QCOM's
+// MinKernel-ginkgo) is checked first, then the port remembered from the flash
+// that put the phone into MinKernel. Both paths require a catalog entry whose
+// bootloader kind is minkernel.
+func (w *Watcher) matchMinkernelFastboot(cat *catalog.Catalog, st *DeviceState) *catalog.Device {
+	if cat == nil {
+		return nil
+	}
+	isMinkernelDevice := func(d *catalog.Device) bool {
+		return d != nil && strings.EqualFold(strings.TrimSpace(d.Bootloader.Kind), "minkernel")
+	}
+	if c := minkernel.SerialCodename(st.Serial); c != "" {
+		if m := cat.Match(catalog.MatchInput{Codename: c}); isMinkernelDevice(m) {
+			return m
+		}
+	}
+	if w.MinkernelHint != nil {
+		if hint := strings.TrimSpace(w.MinkernelHint(st.Serial)); hint != "" {
+			if m := cat.FindByPort(hint); isMinkernelDevice(m) {
+				return m
+			}
+		}
+	}
+	return nil
+}
+
+func stateFingerprint(s DeviceState) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|%s|%s|%t|%s",
+		s.State, s.Serial, s.Manufacturer, s.Model, s.Codename, s.AndroidVersion, s.Unlock, s.MatchedPort, s.Supported, s.Error)
+	if s.MTP != nil {
+		fmt.Fprintf(&b, "|mtp:%s:%s:%t", s.MTP.VID, s.MTP.PID, s.MTP.MTPInterface)
+	}
+	if s.Fastboot != nil {
+		fmt.Fprintf(&b, "|fb:%s:%s:%s:%t", s.Fastboot.Serial, s.Fastboot.Product, s.Fastboot.Unlocked, s.Fastboot.Minkernel)
+	}
+	if s.PRP != nil {
+		fmt.Fprintf(&b, "|prp:%s:%s:%s:%s", s.PRP.Address, s.PRP.Port, s.PRP.Codename, s.PRP.PRPVersion)
+	}
+	return b.String()
+}
+
+// unlockFromProps derives the bootloader lock state from Android properties.
+func unlockFromProps(props map[string]string) string {
+	if props == nil {
+		return UnlockUnknown
+	}
+	locked := strings.ToLower(strings.TrimSpace(props["ro.boot.flash.locked"]))
+	vb := strings.ToLower(strings.TrimSpace(props["ro.boot.verifiedbootstate"]))
+	if locked == "0" {
+		return UnlockUnlocked
+	}
+	if locked == "1" {
+		return UnlockLocked
+	}
+	if vb == "orange" || vb == "yellow" {
+		return UnlockUnlocked
+	}
+	if vb == "green" {
+		return UnlockLocked
+	}
+	return UnlockUnknown
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

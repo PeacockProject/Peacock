@@ -1,48 +1,27 @@
-/* api.js — Wails binding shims for the frontend.
+/* api.js: Wails binding + event shims for the frontend.
  *
- * Strategy:
- *   1. Prefer the generated wailsjs/go/main/App module when Wails has
- *      built it (it lands at frontend/src/wailsjs/go/main/App.js on
- *      `wails build` / `wails dev`). The dynamic import inside a
- *      try/catch means missing-module errors at dev-only-vite time
- *      don't crash the page.
- *   2. Otherwise fall back to window.go.main.App, which is what the
- *      Wails runtime injects at runtime in production builds.
- *   3. Finally, if neither is available (pure `npm run dev` outside
- *      the Wails wrapper), serve stub data so the React tree still
- *      renders and the wizard can be exercised end-to-end.
- *
- * The Run.jsx screen also calls window.runtime.EventsOn("build:log",
- * ...). When there's no Wails runtime we leave that as a noop and the
- * build screen uses its simulated script (Phase 1 behavior). */
+ * Resolution order for bindings:
+ *   1. generated wailsjs/go/main/App module (import.meta.glob keeps Vite
+ *      happy when the module has not been scaffolded yet),
+ *   2. window.go.main.App injected by the Wails runtime,
+ *   3. null: pure `npm run dev` preview. Device/PRP flows surface that as
+ *      "desktop backend unavailable" instead of faking hardware state.
+ */
 
-import { FALLBACK_DEVICES } from "./devices.js";
+function wailsApp() {
+  return (typeof window !== "undefined"
+    && window.go && window.go.main && window.go.main.App) || null;
+}
 
-const HAS_WAILS_RT = typeof window !== "undefined"
-  && window.go && window.go.main && window.go.main.App;
-
-// _appPromise lazily resolves to the generated wailsjs module if it
-// exists. We can't `import("./wailsjs/go/main/App.js")` with a literal
-// path because Vite/Rollup statically analyzes dynamic imports and
-// fails the build when the file is missing (wailsjs/ is .gitignored —
-// only the Wails build pipeline writes it). Workarounds:
-//   1. Use a Vite virtual import via import.meta.glob — it returns
-//      every match (zero or one) without erroring on absence.
-//   2. Build the path via concatenation so Rollup can't trace it.
-// We pick (1): the glob is empty in plain vite dev, and yields the
-// module object once Wails has scaffolded the bindings.
 let _appPromise = null;
 async function getGeneratedApp() {
   if (_appPromise) return _appPromise;
   _appPromise = (async () => {
     try {
-      // import.meta.glob with a wildcard returns a record of matchers
-      // — empty {} when no file matches, so the build never fails.
       const modules = import.meta.glob("./wailsjs/go/main/App.js");
       const loader = modules["./wailsjs/go/main/App.js"];
       if (typeof loader !== "function") return null;
-      const mod = await loader();
-      return mod;
+      return await loader();
     } catch (_err) {
       return null;
     }
@@ -50,110 +29,212 @@ async function getGeneratedApp() {
   return _appPromise;
 }
 
-// callApp tries the generated module first, then the runtime-injected
-// window.go.main.App. Returns null when no binding is available, so
-// each public function can decide on its own fallback.
+// callApp tries the generated module first, then window.go.main.App.
+// Returns null when no binding exists at all.
 async function callApp(method, ...args) {
   const mod = await getGeneratedApp();
   if (mod && typeof mod[method] === "function") {
     return mod[method](...args);
   }
-  if (HAS_WAILS_RT && typeof window.go.main.App[method] === "function") {
-    return window.go.main.App[method](...args);
+  const app = wailsApp();
+  if (app && typeof app[method] === "function") {
+    return app[method](...args);
   }
   return null;
 }
 
-export const ListDevices = async () => {
-  const real = await callApp("ListDevices");
-  if (Array.isArray(real)) return real;
-  return FALLBACK_DEVICES;
-};
+/* hasBackend reports whether a Wails binding target is reachable. In the
+ * pure-vite preview this is false (device actions stay disabled). */
+export function hasBackend() {
+  return !!wailsApp();
+}
 
-export const RunDoctor = async (opts) => {
-  // The Go binding takes (flavor, device, useHostChroot) as positional
-  // args, not an object. Map the legacy {flavor, device, useHostChroot}
-  // shape the frontend already uses.
-  const o = opts || {};
-  const real = await callApp("RunDoctor", o.flavor || "", o.device || "", !!o.useHostChroot);
-  if (real && typeof real === "object") return real;
-  return { summary: { ok: 25, missing: 2, broken: 0, skipped: 0 }, results: [] };
-};
+/* ---- events --------------------------------------------------------------
+ *
+ * Wails events are fire-and-forget and most payloads are JSON strings.
+ * `onEvent` returns an unsubscribe function; `onJSON` / `onText` parse the
+ * payload shape the backend emits. In plain vite dev they are no-ops. */
 
-export const StartBuild = async (cfg) => {
-  // In Wails mode a null/empty result means the binding rejected (e.g.
-  // config validation) — surface it so the caller can show build:error
-  // instead of sitting at 0% forever. Only fall back to the mock id when
-  // there's genuinely no backend (dev preview).
-  const real = await callApp("StartBuild", cfg || {});
-  if (typeof real === "string" && real) return real;
-  if (HAS_WAILS_RT) {
-    throw new Error("StartBuild returned no build id — the backend rejected the request");
+export function onEvent(name, cb) {
+  const rt = typeof window !== "undefined" ? window.runtime : null;
+  if (!rt || typeof rt.EventsOn !== "function") return () => {};
+  const off = rt.EventsOn(name, cb);
+  return typeof off === "function" ? off : () => {};
+}
+
+export function parseJSONPayload(payload, fallback = null) {
+  if (payload == null) return fallback;
+  if (typeof payload === "object") return payload;
+  try {
+    return JSON.parse(String(payload));
+  } catch (_err) {
+    return fallback;
   }
-  return "fake-build-id";
-};
+}
 
-export const CancelBuild = async (buildID) => {
-  const real = await callApp("CancelBuild", buildID || "");
-  return real === true;
-};
+export function onJSON(name, cb) {
+  return onEvent(name, (payload) => {
+    const parsed = parseJSONPayload(payload, null);
+    if (parsed != null) cb(parsed);
+  });
+}
 
-// StartFlashSet kicks off the bootloader + PRP recovery build for a
-// device (the "flashable set"), streaming progress via the
-// flashset:log / flashset:phase / flashset:done / flashset:error events.
-// Fire-and-forget like StartBuild. In dev mode (no backend) it no-ops;
-// the simulated flow handles progress itself.
-export const StartFlashSet = async (device) => {
-  await callApp("StartFlashSet", device || "");
-};
+export function onText(name, cb) {
+  return onEvent(name, (payload) => {
+    if (payload == null) return;
+    cb(typeof payload === "string" ? payload : String(payload));
+  });
+}
 
-// PrepareFlasher provisions the flash chroot (installs fastboot + heimdall on
-// first run). Returns "" on success or an error message. In dev mode (no
-// backend) it resolves to "" so the connect step's mock detection runs.
-export const PrepareFlasher = async () => {
-  const real = await callApp("PrepareFlasher");
-  return typeof real === "string" ? real : "";
-};
+/* ---- logs ---------------------------------------------------------------- */
 
-// DetectFlashDevice probes for the device in the mode its flash_method implies.
-// Returns an array of detected identifiers (empty = nothing connected yet), or
-// null when there's no backend (dev preview) so the caller can fall back to a
-// simulated detection.
-export const DetectFlashDevice = async (deviceCode) => {
-  return await callApp("DetectFlashDevice", deviceCode || "");
-};
-
-// GetLog returns the full accumulated output for a log channel ("build:log",
-// "flashset:log", "ports:log", "flash:log"). Log views call this on mount to
-// backfill the history they missed before subscribing to the live event — the
-// live stream is fire-and-forget EventsEmit, so a view opened late (or after a
-// step already failed) would otherwise lose the earlier output, including the
-// error that mattered. Returns "" when there's no backend (dev preview).
 export const GetLog = async (channel) => {
   const real = await callApp("GetLog", channel || "");
   return typeof real === "string" ? real : "";
 };
 
-// ClearLog resets a log channel's accumulated buffer (e.g. a manual "clear").
-export const ClearLog = async (channel) => {
-  await callApp("ClearLog", channel || "");
+/* ---- device watcher + signed genmirror catalog ------------------------- */
+
+export const GetDeviceState = async () => {
+  const real = await callApp("GetDeviceState");
+  return real && typeof real === "object" ? real : null;
 };
 
-// PortsStatus reports whether a peacock-ports checkout is present.
-// Read-only. In dev mode (no Wails backend) we report present=true so
-// the first-time-setup clone screen never appears — the Cloudflare
-// preview runs entirely on FALLBACK_DEVICES.
-export const PortsStatus = async () => {
-  const real = await callApp("PortsStatus");
-  if (real && typeof real === "object") return real;
-  return { present: true, root: "" };
+export const RefreshCatalog = async () => {
+  const real = await callApp("RefreshCatalog");
+  return real && typeof real === "object" ? real : null;
 };
 
-// SyncPorts kicks off the clone (when absent) and streams progress via
-// the "ports:log" / "ports:done" / "ports:error" Wails events. In dev
-// mode it resolves immediately as present so nothing blocks.
-export const SyncPorts = async () => {
-  const real = await callApp("SyncPorts");
+export const CatalogStatus = async () => {
+  const real = await callApp("CatalogStatus");
+  return real && typeof real === "object" ? real : null;
+};
+
+export const CatalogDevices = async () => {
+  const real = await callApp("CatalogDevices");
+  return Array.isArray(real) ? real : [];
+};
+
+export const CatalogFlavors = async () => {
+  const real = await callApp("CatalogFlavors");
+  return Array.isArray(real) ? real : [];
+};
+
+export const StartFlashPRP = async (port, method) => {
+  const real = await callApp("StartFlashPRP", port || "", method || "");
+  if (typeof real === "string" && real) return real;
+  if (hasBackend()) throw new Error("The flash didn't start. Try again.");
+  throw new Error("The desktop backend isn't available.");
+};
+
+export const StartFlashMinkernel = async (port) => {
+  const real = await callApp("StartFlashMinkernel", port || "");
+  if (typeof real === "string" && real) return real;
+  if (hasBackend()) throw new Error("The MinKernel flash didn't start. Try again.");
+  throw new Error("The desktop backend isn't available.");
+};
+
+export const CancelTask = async (id) => {
+  const real = await callApp("CancelTask", id || "");
+  return real === true;
+};
+
+/* ---- PRP control session ------------------------------------------------ */
+
+export const PRPConnect = async () => {
+  const real = await callApp("PRPConnect");
   if (real && typeof real === "object") return real;
-  return { present: true, root: "" };
+  if (hasBackend()) throw new Error("Couldn't connect to the recovery session.");
+  throw new Error("The desktop backend isn't available.");
+};
+
+export const PRPDisconnect = async () => {
+  await callApp("PRPDisconnect");
+};
+
+export const PRPAnswerPrompt = async (id, result) => {
+  const resultJSON = typeof result === "string" ? result : JSON.stringify(result || {});
+  await callApp("PRPAnswerPrompt", id || "", resultJSON);
+};
+
+export const PRPState = async () => {
+  const real = await callApp("PRPState");
+  return real && typeof real === "object" ? real : null;
+};
+
+export const PRPListTargets = async () => {
+  const real = await callApp("PRPListTargets");
+  return Array.isArray(real) ? real : [];
+};
+
+export const PRPListFlavors = async () => {
+  const real = await callApp("PRPListFlavors");
+  return real && typeof real === "object" ? real : null;
+};
+
+export const PRPStartInstall = async (cfg) => {
+  const cfgJSON = typeof cfg === "string" ? cfg : JSON.stringify(cfg || {});
+  const real = await callApp("PRPStartInstall", cfgJSON);
+  if (typeof real === "string" && real) return real;
+  if (hasBackend()) throw new Error("The installer didn't start. Try again.");
+  throw new Error("The desktop backend isn't available.");
+};
+
+export const PRPCancelInstall = async (taskID) => {
+  await callApp("PRPCancelInstall", taskID || "");
+};
+
+export const PRPTaskLogs = async (taskID, sinceSeq = 0) => {
+  const real = await callApp("PRPTaskLogs", taskID || "", sinceSeq || 0);
+  if (real && typeof real === "object") return real;
+  return { lines: [], nextSeq: sinceSeq || 0 };
+};
+
+export const PRPSetDefaultFlavor = async (name) => {
+  await callApp("PRPSetDefaultFlavor", name || "");
+};
+
+export const PRPAddFlavor = async (name) => {
+  const real = await callApp("PRPAddFlavor", name || "");
+  if (typeof real === "string" && real) return real;
+  if (hasBackend()) throw new Error("The flavor couldn't be added. Try again.");
+  throw new Error("The desktop backend isn't available.");
+};
+
+export const PRPRemoveFlavor = async (name, newDefault) => {
+  const real = await callApp("PRPRemoveFlavor", name || "", newDefault || "");
+  if (typeof real === "string" && real) return real;
+  if (hasBackend()) throw new Error("The flavor couldn't be removed. Try again.");
+  throw new Error("The desktop backend isn't available.");
+};
+
+export const PRPNetworkScan = async (country) => {
+  const real = await callApp("PRPNetworkScan", country || "");
+  if (real && typeof real === "object") return real;
+  return { networks: [], count: 0 };
+};
+
+export const PRPNetworkConnect = async (ssid, psk, country) => {
+  await callApp("PRPNetworkConnect", ssid || "", psk || "", country || "");
+};
+
+export const PRPReboot = async (target) => {
+  await callApp("PRPReboot", target || "system");
+};
+
+export const PRPTerminalOpen = async (cols, rows) => {
+  const real = await callApp("PRPTerminalOpen", cols || 80, rows || 24);
+  return real && typeof real === "object" ? real : null;
+};
+
+export const PRPTerminalWrite = async (id, dataBase64) => {
+  await callApp("PRPTerminalWrite", id || "", dataBase64 || "");
+};
+
+export const PRPTerminalResize = async (id, cols, rows) => {
+  await callApp("PRPTerminalResize", id || "", cols || 80, rows || 24);
+};
+
+export const PRPTerminalClose = async (id) => {
+  await callApp("PRPTerminalClose", id || "");
 };

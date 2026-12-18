@@ -73,9 +73,13 @@ func ensureFlasher() (string, error) {
 // user reaches the connect step.
 func (a *App) PrepareFlasher() string {
 	a.setFlashLog()
-	if _, err := ensureFlasher(); err != nil {
+	root, err := ensureFlasher()
+	if err != nil {
+		a.setFlashProvisionError(err.Error())
 		return err.Error()
 	}
+	a.setFlashProvisionError("")
+	a.onFlashRootReady(root)
 	return ""
 }
 

@@ -1,0 +1,662 @@
+package devicewatch
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"peacock/internal/adb"
+	"peacock/internal/catalog"
+)
+
+const testCatalogTOML = `schema = 1
+channel = "edge"
+
+[[device]]
+port = "xiaomi-daisy"
+name = "Xiaomi Mi A2 Lite"
+manufacturer = "Xiaomi"
+arch = "aarch64"
+status = "stable"
+codenames = ["daisy"]
+aliases = ["xiaomi-daisy"]
+usb_vids = ["2717"]
+flash_method = "fastboot-bootimg"
+prp = { image = true }
+bootloader = { kind = "none" }
+`
+
+func testCatalog(t *testing.T) *catalog.Catalog {
+	t.Helper()
+	cat, err := catalog.ParseCatalog([]byte(testCatalogTOML))
+	if err != nil {
+		t.Fatalf("ParseCatalog: %v", err)
+	}
+	return cat
+}
+
+type fakeADB struct {
+	devices []adb.Device
+	props   map[string]map[string]string
+	err     error
+}
+
+func (f *fakeADB) Devices(ctx context.Context) ([]adb.Device, error) {
+	return f.devices, f.err
+}
+
+func (f *fakeADB) Props(ctx context.Context, serial string) (map[string]string, error) {
+	if f.props == nil {
+		return map[string]string{}, nil
+	}
+	return f.props[serial], nil
+}
+
+type fakeFastboot struct {
+	serials []string
+	vars    map[string]string
+	err     error
+}
+
+func (f *fakeFastboot) Devices(ctx context.Context) ([]string, error) {
+	return f.serials, f.err
+}
+
+func (f *fakeFastboot) GetVar(ctx context.Context, serial, key string) (string, error) {
+	if v, ok := f.vars[key]; ok {
+		return v, nil
+	}
+	return "", nil
+}
+
+type fakePRP struct {
+	info *PRPInfo
+	err  error
+}
+
+func (f *fakePRP) Probe(ctx context.Context) (*PRPInfo, error) {
+	return f.info, f.err
+}
+
+type fakeMTP struct {
+	mu   sync.Mutex
+	info *MTPInfo
+	err  error
+}
+
+func (f *fakeMTP) Probe(ctx context.Context) (*MTPInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.info, f.err
+}
+
+func (f *fakeMTP) set(info *MTPInfo) {
+	f.mu.Lock()
+	f.info = info
+	f.mu.Unlock()
+}
+
+func TestProbePriority(t *testing.T) {
+	ctx := context.Background()
+	prp := &fakePRP{info: &PRPInfo{Address: DefaultPRPAddr, Dropbear: true}}
+	adbProbe := &fakeADB{devices: []adb.Device{{Serial: "SER", State: "device"}}}
+	fb := &fakeFastboot{serials: []string{"FBSER"}, vars: map[string]string{"product": "product: daisy"}}
+	mtp := &fakeMTP{info: &MTPInfo{VID: "2717", Product: "Mi A2 Lite"}}
+
+	w := NewWatcher()
+	w.PRP = prp
+	w.ADB = adbProbe
+	w.Fastboot = fb
+	w.MTP = mtp
+	w.Catalog = func() *catalog.Catalog { return testCatalog(t) }
+
+	st := w.ProbeOnce(ctx)
+	if st.State != StatePRP || st.PRP == nil || !st.PRP.Dropbear {
+		t.Fatalf("priority 1 state = %+v", st)
+	}
+
+	prp.info = nil
+	st = w.ProbeOnce(ctx)
+	if st.State != StateADB {
+		t.Fatalf("priority 2 state = %s, want adb", st.State)
+	}
+	if st.Unlock != UnlockUnknown {
+		t.Fatalf("unlock = %s", st.Unlock)
+	}
+
+	adbProbe.devices = []adb.Device{{Serial: "SER", State: "unauthorized"}}
+	st = w.ProbeOnce(ctx)
+	if st.State != StateADBUnauthorized || st.Serial != "SER" {
+		t.Fatalf("priority 3 state = %+v", st)
+	}
+
+	adbProbe.devices = nil
+	st = w.ProbeOnce(ctx)
+	if st.State != StateFastboot || st.Fastboot == nil || st.Fastboot.Product != "daisy" {
+		t.Fatalf("priority 4 state = %+v", st)
+	}
+
+	fb.serials = nil
+	st = w.ProbeOnce(ctx)
+	if st.State != StateMTP || st.MTP == nil || st.MatchedPort != "xiaomi-daisy" || !st.Supported {
+		t.Fatalf("priority 5 state = %+v", st)
+	}
+
+	mtp.info = nil
+	st = w.ProbeOnce(ctx)
+	if st.State != StateNone || st.Unlock != UnlockUnknown {
+		t.Fatalf("priority 6 state = %+v", st)
+	}
+}
+
+func TestProbeADBPropsAndCatalogMatch(t *testing.T) {
+	props := map[string]string{
+		"ro.product.device":         "daisy",
+		"ro.product.manufacturer":   "Xiaomi",
+		"ro.product.model":          "Mi A2 Lite",
+		"ro.product.name":           "daisy",
+		"ro.boot.hardware":          "qcom",
+		"ro.build.version.release":  "10",
+		"ro.boot.flash.locked":      "0",
+		"ro.boot.verifiedbootstate": "orange",
+	}
+	cases := []struct {
+		name string
+		edit func(map[string]string)
+		want string
+	}{
+		{"flash locked 0", nil, UnlockUnlocked},
+		{"flash locked 1", func(p map[string]string) { p["ro.boot.flash.locked"] = "1" }, UnlockLocked},
+		{"verified orange", func(p map[string]string) {
+			delete(p, "ro.boot.flash.locked")
+			p["ro.boot.verifiedbootstate"] = "orange"
+		}, UnlockUnlocked},
+		{"verified green", func(p map[string]string) {
+			delete(p, "ro.boot.flash.locked")
+			p["ro.boot.verifiedbootstate"] = "green"
+		}, UnlockLocked},
+		{"unknown", func(p map[string]string) {
+			delete(p, "ro.boot.flash.locked")
+			delete(p, "ro.boot.verifiedbootstate")
+		}, UnlockUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := make(map[string]string, len(props))
+			for k, v := range props {
+				p[k] = v
+			}
+			if tc.edit != nil {
+				tc.edit(p)
+			}
+			w := NewWatcher()
+			w.ADB = &fakeADB{
+				devices: []adb.Device{{Serial: "SER", State: "device"}},
+				props:   map[string]map[string]string{"SER": p},
+			}
+			w.Catalog = func() *catalog.Catalog { return testCatalog(t) }
+			st := w.ProbeOnce(context.Background())
+			if st.State != StateADB || st.Serial != "SER" || st.Manufacturer != "Xiaomi" || st.Model != "Mi A2 Lite" ||
+				st.Codename != "daisy" || st.AndroidVersion != "10" || st.Unlock != tc.want ||
+				st.MatchedPort != "xiaomi-daisy" || !st.Supported {
+				t.Fatalf("state = %+v", st)
+			}
+		})
+	}
+}
+
+func TestProbeFastbootVars(t *testing.T) {
+	w := NewWatcher()
+	w.Fastboot = &fakeFastboot{
+		serials: []string{"ABSER"},
+		vars: map[string]string{
+			"product":      "(bootloader) product: daisy\nall: done",
+			"unlocked":     "unlocked: yes\nfinished",
+			"current-slot": "current-slot: a\nfinished",
+		},
+	}
+	w.Catalog = func() *catalog.Catalog { return testCatalog(t) }
+	st := w.ProbeOnce(context.Background())
+	if st.State != StateFastboot || st.Serial != "ABSER" || st.Unlock != UnlockUnlocked || st.Codename != "daisy" {
+		t.Fatalf("state = %+v", st)
+	}
+	if st.Fastboot == nil || st.Fastboot.Product != "daisy" || st.Fastboot.CurrentSlot != "a" {
+		t.Fatalf("fastboot = %+v", st.Fastboot)
+	}
+	if st.MatchedPort != "xiaomi-daisy" || !st.Supported {
+		t.Fatalf("catalog match = %q supported=%v", st.MatchedPort, st.Supported)
+	}
+}
+
+const testMinkernelCatalogTOML = `schema = 1
+channel = "edge"
+
+[[device]]
+port = "xiaomi-daisy"
+name = "Xiaomi Mi A2 Lite"
+manufacturer = "Xiaomi"
+arch = "aarch64"
+codenames = ["daisy"]
+aliases = ["xiaomi-daisy"]
+flash_method = "fastboot-bootimg"
+bootloader = { kind = "minkernel", package = "minkernel-xiaomi-daisy", image = "mk/xiaomi-daisy" }
+
+[device.flash]
+boot_partition = "boot_a"
+partitions = ["recovery"]
+require_product = "MinKernel"
+
+[[device]]
+port = "xiaomi-ginkgo"
+name = "Xiaomi Redmi Note 8"
+manufacturer = "Xiaomi"
+arch = "aarch64"
+codenames = ["ginkgo"]
+aliases = ["xiaomi-ginkgo"]
+flash_method = "fastboot-bootimg"
+bootloader = { kind = "minkernel", package = "minkernel-xiaomi-ginkgo", image = "mk/xiaomi-ginkgo" }
+
+[device.flash]
+boot_partition = "boot"
+partitions = ["recovery"]
+require_product = ""
+
+[[device]]
+port = "oppo-a16"
+name = "OPPO A16"
+manufacturer = "OPPO"
+arch = "aarch64"
+codenames = ["oppo6765", "a16"]
+aliases = ["oppo-a16"]
+flash_method = "fastboot-bootimg"
+bootloader = { kind = "minkernel", package = "minkernel-oppo-a16", image = "mk/oppo-a16" }
+
+[device.flash]
+boot_partition = "boot"
+partitions = ["recovery"]
+require_product = ""
+
+[[device]]
+port = "samsung-jflte"
+name = "Samsung Galaxy S4 (Qualcomm)"
+manufacturer = "Samsung"
+arch = "armv7"
+codenames = ["jflte"]
+aliases = ["samsung-jflte"]
+flash_method = "heimdall-bootimg"
+bootloader = { kind = "lk2nd", package = "lk2nd-msm8960" }
+
+[device.flash]
+partitions = ["recovery"]
+`
+
+func testMinkernelCatalog(t *testing.T) *catalog.Catalog {
+	t.Helper()
+	cat, err := catalog.ParseCatalog([]byte(testMinkernelCatalogTOML))
+	if err != nil {
+		t.Fatalf("ParseCatalog: %v", err)
+	}
+	return cat
+}
+
+func TestProbeMinkernelFastbootBySerialCodename(t *testing.T) {
+	w := NewWatcher()
+	w.Fastboot = &fakeFastboot{
+		serials: []string{"MinKernel-ginkgo"},
+		vars: map[string]string{
+			"product":  "product: MinKernel\nfinished. total time: 0.001s\n",
+			"unlocked": "unlocked: yes\n",
+		},
+	}
+	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+	st := w.ProbeOnce(context.Background())
+	if st.State != StateFastboot || st.Fastboot == nil || !st.Fastboot.Minkernel {
+		t.Fatalf("state = %+v fastboot=%+v", st, st.Fastboot)
+	}
+	if st.Fastboot.Product != "MinKernel" || st.MatchedPort != "xiaomi-ginkgo" || !st.Supported {
+		t.Fatalf("matched = %q supported=%v product=%q", st.MatchedPort, st.Supported, st.Fastboot.Product)
+	}
+}
+
+func TestProbeMinkernelFastbootProductsAndHint(t *testing.T) {
+	cases := []struct {
+		name       string
+		serial     string
+		productOut string
+		hint       string
+		wantPort   string
+		wantHinted bool
+	}{
+		{
+			name:       "QCOM product via serial hint",
+			serial:     "MinKernel-msm8953",
+			productOut: "product: MinKernel\n",
+			hint:       "xiaomi-daisy",
+			wantPort:   "xiaomi-daisy",
+			wantHinted: true,
+		},
+		{
+			name:       "QCOM mixed-case Minkernel branding",
+			serial:     "MinKernel-msm8953",
+			productOut: "(bootloader) product: Minkernel\r\n",
+			hint:       "xiaomi-daisy",
+			wantPort:   "xiaomi-daisy",
+			wantHinted: true,
+		},
+		{
+			name:       "MTK shipped typo raw response",
+			serial:     "R58M123ABC",
+			productOut: "OKAYMimKermel23",
+			hint:       "oppo-a16",
+			wantPort:   "oppo-a16",
+			wantHinted: true,
+		},
+		{
+			name:       "MTK typo with product key",
+			serial:     "R58M123ABC",
+			productOut: "product: MimKermel23\n",
+			hint:       "oppo-a16",
+			wantPort:   "oppo-a16",
+			wantHinted: true,
+		},
+		{
+			name:       "unmatched MinKernel product stays unmatched",
+			serial:     "R58MUNKNOWN",
+			productOut: "product: OKAYMimKermel23\n",
+			hint:       "",
+			wantPort:   "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var hintedSerial string
+			w := NewWatcher()
+			w.Fastboot = &fakeFastboot{
+				serials: []string{tc.serial},
+				vars:    map[string]string{"product": tc.productOut},
+			}
+			w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+			w.MinkernelHint = func(serial string) string {
+				if serial == tc.serial {
+					hintedSerial = serial
+					return tc.hint
+				}
+				return ""
+			}
+			st := w.ProbeOnce(context.Background())
+			if st.State != StateFastboot || st.Fastboot == nil || !st.Fastboot.Minkernel {
+				t.Fatalf("state = %+v fastboot=%+v", st, st.Fastboot)
+			}
+			if tc.wantHinted && hintedSerial != tc.serial {
+				t.Fatalf("hint requested for %q, want %q", hintedSerial, tc.serial)
+			}
+			if st.MatchedPort != tc.wantPort {
+				t.Fatalf("MatchedPort = %q, want %q", st.MatchedPort, tc.wantPort)
+			}
+			if tc.wantPort != "" && !st.Supported {
+				t.Fatalf("supported = false for matched port %q", st.MatchedPort)
+			}
+		})
+	}
+}
+
+func TestProbeMinkernelHintRequiresMinkernelRecipe(t *testing.T) {
+	w := NewWatcher()
+	w.Fastboot = &fakeFastboot{
+		serials: []string{"MinKernel-msm8953"},
+		vars:    map[string]string{"product": "product: MinKernel\n"},
+	}
+	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+	w.MinkernelHint = func(string) string { return "samsung-jflte" }
+	st := w.ProbeOnce(context.Background())
+	if st.Fastboot == nil || !st.Fastboot.Minkernel {
+		t.Fatalf("fastboot = %+v", st.Fastboot)
+	}
+	if st.MatchedPort != "" || st.Supported {
+		t.Fatalf("matched non-Minkernel port: %q supported=%v", st.MatchedPort, st.Supported)
+	}
+}
+
+func TestProbeStockFastbootMinkernelDeviceNotFlagged(t *testing.T) {
+	w := NewWatcher()
+	w.Fastboot = &fakeFastboot{
+		serials: []string{"18002ff0"},
+		vars:    map[string]string{"product": "product: daisy\n"},
+	}
+	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+	st := w.ProbeOnce(context.Background())
+	if st.State != StateFastboot || st.Fastboot == nil {
+		t.Fatalf("state = %+v", st)
+	}
+	if st.Fastboot.Minkernel {
+		t.Fatalf("stock fastboot flagged as MinKernel: %+v", st.Fastboot)
+	}
+	if st.MatchedPort != "xiaomi-daisy" {
+		t.Fatalf("MatchedPort = %q, want xiaomi-daisy", st.MatchedPort)
+	}
+}
+
+func TestParseFastbootHelpers(t *testing.T) {
+	if got := ParseFastbootValue("product: daisy_global\n", "product"); got != "daisy_global" {
+		t.Fatalf("ParseFastbootValue = %q", got)
+	}
+	if got := ParseFastbootValue("partition-size:lk2nd: 0x1e00000", "product"); got != "" {
+		t.Fatalf("ParseFastbootValue(product) = %q", got)
+	}
+	if got := ParseFastbootUnlocked("unlocked: yes\n"); got != UnlockUnlocked {
+		t.Fatalf("yes -> %s", got)
+	}
+	if got := ParseFastbootUnlocked("unlocked: no\n"); got != UnlockLocked {
+		t.Fatalf("no -> %s", got)
+	}
+	if got := ParseFastbootUnlocked("???"); got != UnlockUnknown {
+		t.Fatalf("unknown -> %s", got)
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSysfsMTPProbe(t *testing.T) {
+	root := t.TempDir()
+	// Strong MTP match: class 6/1/1.
+	writeFile(t, filepath.Join(root, "1-1", "idVendor"), "2717\n")
+	writeFile(t, filepath.Join(root, "1-1", "idProduct"), "ff40\n")
+	writeFile(t, filepath.Join(root, "1-1", "manufacturer"), "Xiaomi\n")
+	writeFile(t, filepath.Join(root, "1-1", "product"), "Mi A2 Lite\n")
+	writeFile(t, filepath.Join(root, "1-1", "serial"), "abc123\n")
+	writeFile(t, filepath.Join(root, "1-1:1.0", "bInterfaceClass"), "06\n")
+	writeFile(t, filepath.Join(root, "1-1:1.0", "bInterfaceSubClass"), "01\n")
+	writeFile(t, filepath.Join(root, "1-1:1.0", "bInterfaceProtocol"), "01\n")
+	// Unrelated hub.
+	writeFile(t, filepath.Join(root, "2-0:1.0", "bInterfaceClass"), "09\n")
+	writeFile(t, filepath.Join(root, "2-0", "idVendor"), "1d6b\n")
+	writeFile(t, filepath.Join(root, "2-0", "idProduct"), "0002\n")
+
+	p := &SysfsMTPProbe{Root: root}
+	info, err := p.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if info == nil {
+		t.Fatal("Probe = nil")
+	}
+	want := &MTPInfo{VID: "2717", PID: "ff40", Manufacturer: "Xiaomi", Product: "Mi A2 Lite", Serial: "abc123", MTPInterface: true}
+	if !reflect.DeepEqual(info, want) {
+		t.Fatalf("info = %+v, want %+v", info, want)
+	}
+}
+
+func TestSysfsMTPProbeVIDFallbackAndEmpty(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "1-1", "idVendor"), "04e8")
+	writeFile(t, filepath.Join(root, "1-1", "idProduct"), "6860")
+	writeFile(t, filepath.Join(root, "1-1", "product"), "Galaxy S4")
+	info, err := (&SysfsMTPProbe{Root: root}).Probe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info == nil || info.MTPInterface || info.Manufacturer != "Samsung" || info.Product != "Galaxy S4" {
+		t.Fatalf("info = %+v", info)
+	}
+
+	empty := t.TempDir()
+	writeFile(t, filepath.Join(empty, "1-1", "idVendor"), "1d6b")
+	info, err = (&SysfsMTPProbe{Root: empty}).Probe(context.Background())
+	if err != nil || info != nil {
+		t.Fatalf("empty probe = %+v, %v", info, err)
+	}
+}
+
+func TestNetProbe(t *testing.T) {
+	sysNet := t.TempDir()
+	writeFile(t, filepath.Join(sysNet, "lo", "address"), "00:00:00:00:00:00\n")
+	writeFile(t, filepath.Join(sysNet, "rndis0", "address"), RNDISGadgetMAC+"\n")
+
+	var argvLog [][]string
+	probe := NewNetProbe()
+	probe.SysNetRoot = sysNet
+	probe.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != DefaultPRPAddr {
+			t.Fatalf("dial addr = %q", addr)
+		}
+		client, server := net.Pipe()
+		go func() {
+			server.Write([]byte("SSH-2.0-dropbear_2022.83\r\n"))
+			server.Close()
+		}()
+		return client, nil
+	}
+	probe.Run = func(ctx context.Context, argv ...string) ([]byte, error) {
+		argvLog = append(argvLog, append([]string(nil), argv...))
+		joined := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(joined, "addr show dev rndis0"):
+			return nil, errors.New("exit status 1") // no address yet
+		case strings.Contains(joined, "ip addr add"):
+			return []byte("RTNETLINK answers: File exists"), errors.New("exit status 2")
+		}
+		return nil, nil
+	}
+	info, err := probe.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if info == nil || info.Address != DefaultPRPAddr || !info.Dropbear || !strings.Contains(info.Banner, "dropbear") {
+		t.Fatalf("info = %+v", info)
+	}
+	wantCalls := [][]string{
+		{"ip", "-4", "-o", "addr", "show", "dev", "rndis0"},
+		{"sudo", "ip", "link", "set", "dev", "rndis0", "up"},
+		{"sudo", "ip", "addr", "add", DefaultHostIP, "dev", "rndis0"},
+	}
+	if !reflect.DeepEqual(argvLog, wantCalls) {
+		t.Fatalf("calls = %v, want %v", argvLog, wantCalls)
+	}
+}
+
+func TestNetProbeSkipsWithoutRNDIS(t *testing.T) {
+	probe := NewNetProbe()
+	probe.SysNetRoot = t.TempDir()
+	dialed := false
+	probe.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = true
+		return nil, errors.New("no route")
+	}
+	info, err := probe.Probe(context.Background())
+	if err != nil || info != nil {
+		t.Fatalf("Probe = %+v, %v", info, err)
+	}
+	if dialed {
+		t.Fatal("probe must not dial without RNDIS interface")
+	}
+}
+
+func TestEnsureRNDISAlreadyConfigured(t *testing.T) {
+	var calls [][]string
+	run := func(ctx context.Context, argv ...string) ([]byte, error) {
+		calls = append(calls, append([]string(nil), argv...))
+		return []byte("3: usb0    inet 172.16.42.30/24 scope global usb0\n"), nil
+	}
+	if err := EnsureRNDIS(context.Background(), "usb0", run); err != nil {
+		t.Fatalf("EnsureRNDIS: %v", err)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("calls = %v", calls)
+	}
+}
+
+func TestWatcherDebounceAndFlickerSuppression(t *testing.T) {
+	now := time.Unix(1000, 0)
+	w := NewWatcher()
+	w.Debounce = 700 * time.Millisecond
+	w.nowFn = func() time.Time { return now }
+	mtp := &fakeMTP{}
+	w.MTP = mtp
+
+	var events []DeviceState
+	w.OnState = func(s DeviceState) { events = append(events, s) }
+
+	ctx := context.Background()
+	// Initial none state must also be stable for the debounce window.
+	if _, emitted := w.Step(ctx); emitted {
+		t.Fatal("initial step emitted before debounce")
+	}
+	now = now.Add(700 * time.Millisecond)
+	if st, emitted := w.Step(ctx); !emitted || st.State != StateNone {
+		t.Fatalf("initial emit: %+v emitted=%v", st, emitted)
+	}
+
+	// Candidate MTP appears, then disappears before debounce -> no flicker.
+	now = now.Add(time.Second)
+	mtp.set(&MTPInfo{VID: "2717", Product: "Mi A2 Lite"})
+	if _, emitted := w.Step(ctx); emitted {
+		t.Fatal("MTP emitted immediately")
+	}
+	now = now.Add(300 * time.Millisecond)
+	mtp.set(nil)
+	if _, emitted := w.Step(ctx); emitted {
+		t.Fatal("MTP emitted after flicker back to none")
+	}
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1", len(events))
+	}
+
+	// MTP appears again and stays stable for 700ms.
+	now = now.Add(200 * time.Millisecond)
+	mtp.set(&MTPInfo{VID: "2717", Product: "Mi A2 Lite"})
+	if _, emitted := w.Step(ctx); emitted {
+		t.Fatal("MTP emitted too early")
+	}
+	now = now.Add(500 * time.Millisecond)
+	if _, emitted := w.Step(ctx); emitted {
+		t.Fatal("MTP emitted before debounce elapsed")
+	}
+	now = now.Add(200 * time.Millisecond)
+	st, emitted := w.Step(ctx)
+	if !emitted || st.State != StateMTP {
+		t.Fatalf("MTP emit: %+v emitted=%v", st, emitted)
+	}
+	if len(events) != 2 || events[1].State != StateMTP {
+		t.Fatalf("events = %+v", events)
+	}
+	// Stable state does not re-emit.
+	now = now.Add(time.Second)
+	if _, emitted := w.Step(ctx); emitted {
+		t.Fatal("stable state re-emitted")
+	}
+}

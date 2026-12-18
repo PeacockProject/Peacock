@@ -1,4 +1,4 @@
-/* api.js — Wails binding shims for the installer frontend.
+/* api.js: Wails binding shims for the installer frontend.
  *
  * Strategy mirrors peacock-builder's api.js:
  *   1. Prefer the generated wailsjs/go/main/App module when Wails has
@@ -15,11 +15,11 @@
  * installScript (Phase-1 behavior).
  *
  * Bindings exposed here:
- *   - ListDisks()                — disks_bridge.go
- *   - RunDoctor()                — doctor_bridge.go (no args, smaller probe set)
- *   - StartInstall(req)          — install_runner.go
- *   - CancelInstall(installID)   — app.go
- *   - ListLocaleOptions()        — locale_data.go */
+ *   - ListDisks()                : disks_bridge.go
+ *   - RunDoctor()                : doctor_bridge.go (no args, smaller probe set)
+ *   - StartInstall(req)          : install_runner.go
+ *   - CancelInstall(installID)   : app.go
+ *   - ListLocaleOptions()        : locale_data.go */
 
 const HAS_WAILS_RT = typeof window !== "undefined"
   && window.go && window.go.main && window.go.main.App;
