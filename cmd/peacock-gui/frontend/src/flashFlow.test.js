@@ -6,6 +6,7 @@ import {
   canOfferMinkernelFlash,
   canOfferPrpFlash,
   catalogUsesMinkernel,
+  fastbootInstallStatus,
   flashWorkflowTitle,
   flashWorkingFor,
   resolveMinkernelMode,
@@ -48,6 +49,29 @@ test("canOfferPrpFlash waits for MinKernel fastboot on MinKernel recipes", () =>
   assert.equal(canOfferPrpFlash({ catalogMinkernel: true, minkernelMode: true, flashWorking: true }), false);
   assert.equal(canOfferPrpFlash({ catalogMinkernel: false, minkernelMode: false, flashWorking: false }), true);
   assert.equal(canOfferPrpFlash({ catalogMinkernel: false, minkernelMode: false, flashWorking: true }), false);
+});
+
+test("fastbootInstallStatus reports answered MinKernel OEM probes only", () => {
+  assert.deepEqual(fastbootInstallStatus({}), []);
+  assert.deepEqual(fastbootInstallStatus({ prpChecked: false, osChecked: false }), []);
+  assert.deepEqual(
+    fastbootInstallStatus({ prpChecked: true, prpInstalled: true, prpVersion: "0.0.46", osChecked: true, osInstalled: true }),
+    [
+      "PRP recovery 0.0.46 is installed on this phone.",
+      "A bootable PeacockOS installation is present on this phone.",
+    ],
+  );
+  assert.deepEqual(
+    fastbootInstallStatus({ prpChecked: true, prpInstalled: true, prpVersion: "", osChecked: true, osInstalled: false }),
+    [
+      "PRP recovery is installed on this phone. Its version could not be read.",
+      "No bootable PeacockOS installation is present on this phone yet.",
+    ],
+  );
+  assert.deepEqual(
+    fastbootInstallStatus({ prpChecked: true, prpInstalled: false, osChecked: false }),
+    ["No PRP recovery image is installed on this phone yet."],
+  );
 });
 
 test("flashWorkingFor is scoped to the flash port", () => {

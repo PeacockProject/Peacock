@@ -564,6 +564,40 @@ func TestFlashMinkernelPRPStageRequiresMinKernel(t *testing.T) {
 	}
 }
 
+func TestFastbootOEM(t *testing.T) {
+	runner := &fakeToolRunner{}
+	runner.respond = func(ctx context.Context, tool string, args []string) ([]byte, []byte, error) {
+		// fastboot 37 prints a non-empty OKAY payload as "(bootloader) ...";
+		// a FAIL answer exits non-zero but still prints the reason.
+		if args[len(args)-1] == "installedprp" {
+			return []byte("(bootloader) prp-version=0.0.46\nOKAY [  0.001s]\n"), nil, errors.New("exit status 1")
+		}
+		return nil, []byte("FAILED (remote: 'no prp')\n"), errors.New("exit status 1")
+	}
+	out, err := fastbootOEM(context.Background(), runner, "SER", "installedprp")
+	if err != nil {
+		t.Fatalf("fastbootOEM with output and non-zero exit: %v", err)
+	}
+	if !strings.Contains(out, "prp-version=0.0.46") {
+		t.Fatalf("out = %q", out)
+	}
+	if !runner.has("fastboot", "-s", "SER", "oem", "installedprp") {
+		t.Fatalf("calls = %+v", runner.calls)
+	}
+
+	out, err = fastbootOEM(context.Background(), runner, "SER", "installedos")
+	if err != nil || !strings.Contains(out, "no prp") {
+		t.Fatalf("FAIL output: out=%q err=%v", out, err)
+	}
+
+	empty := &fakeToolRunner{respond: func(ctx context.Context, tool string, args []string) ([]byte, []byte, error) {
+		return nil, nil, errors.New("exit status 1")
+	}}
+	if _, err := fastbootOEM(context.Background(), empty, "SER", "installedos"); err == nil {
+		t.Fatal("empty output with non-zero exit should error")
+	}
+}
+
 func TestFlashLegacyRebootFallbackPreserved(t *testing.T) {
 	img := writeTempImage(t, "prp.img", []byte("prp recovery"))
 	runner := &fakeToolRunner{}

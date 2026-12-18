@@ -56,6 +56,15 @@ type FastbootInfo struct {
 	Unlocked    string `json:"unlocked"`
 	CurrentSlot string `json:"currentSlot,omitempty"`
 	Minkernel   bool   `json:"minkernel"`
+	// MinKernel-only probes: PRP recovery presence/version from the recovery
+	// image marker footer, and whether peacock_boot holds a bootable OS.
+	// Checked is true only when the MinKernel command answered definitively
+	// (installed, or FAIL no marker/OS); older builds or errors leave it false.
+	PRPInstalled bool   `json:"prpInstalled"`
+	PRPVersion   string `json:"prpVersion,omitempty"`
+	PRPChecked   bool   `json:"prpChecked"`
+	OSInstalled  bool   `json:"osInstalled"`
+	OSChecked    bool   `json:"osChecked"`
 }
 
 // PRPInfo is a reachable recovery-side agent.
@@ -93,10 +102,11 @@ type ADBProbe interface {
 	Props(ctx context.Context, serial string) (map[string]string, error)
 }
 
-// FastbootProbe abstracts fastboot discovery + getvar.
+// FastbootProbe abstracts fastboot discovery + getvar + MinKernel oem probes.
 type FastbootProbe interface {
 	Devices(ctx context.Context) ([]string, error)
 	GetVar(ctx context.Context, serial, key string) (string, error)
+	OEM(ctx context.Context, serial, command string) (string, error)
 }
 
 // PRPProbe reports a PRP recovery agent reachable over USB networking.
@@ -338,7 +348,13 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 			fb.Minkernel = minkernel.IsProduct(fb.Product) || minkernel.IsSerial(serial)
 			// MinKernel fastboot can leave unsupported getvar keys hanging
 			// until timeout; product is all the hub needs to identify it.
-			if !fb.Minkernel {
+			if fb.Minkernel {
+				// Both probes are read-only and one-shot; failures (for
+				// example an older MinKernel without them) leave the flags
+				// false without failing the watcher tick.
+				fb.PRPInstalled, fb.PRPVersion, fb.PRPChecked = w.probePRPInstall(ctx, timeout, serial)
+				fb.OSInstalled, fb.OSChecked = w.probeOSInstall(ctx, timeout, serial)
+			} else {
 				out, gerr = runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
 					return w.Fastboot.GetVar(c, serial, "unlocked")
 				})
@@ -387,6 +403,26 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 		st.Error = strings.Join(errs, "; ")
 	}
 	return st
+}
+
+func (w *Watcher) probePRPInstall(ctx context.Context, timeout time.Duration, serial string) (bool, string, bool) {
+	out, err := runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
+		return w.Fastboot.OEM(c, serial, "installedprp")
+	})
+	if err != nil {
+		return false, "", false
+	}
+	return ParseFastbootPRPInstalled(out)
+}
+
+func (w *Watcher) probeOSInstall(ctx context.Context, timeout time.Duration, serial string) (bool, bool) {
+	out, err := runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
+		return w.Fastboot.OEM(c, serial, "installedos")
+	})
+	if err != nil {
+		return false, false
+	}
+	return ParseFastbootOSInstalled(out)
 }
 
 // runProbeCall enforces a hard wall-clock bound even if a probe backend
@@ -545,6 +581,9 @@ func stateFingerprint(s DeviceState) string {
 	}
 	if s.Fastboot != nil {
 		fmt.Fprintf(&b, "|fb:%s:%s:%s:%t", s.Fastboot.Serial, s.Fastboot.Product, s.Fastboot.Unlocked, s.Fastboot.Minkernel)
+		if s.Fastboot.Minkernel {
+			fmt.Fprintf(&b, ":prp=%t:%s:%t:os=%t:%t", s.Fastboot.PRPInstalled, s.Fastboot.PRPVersion, s.Fastboot.PRPChecked, s.Fastboot.OSInstalled, s.Fastboot.OSChecked)
+		}
 	}
 	if s.PRP != nil {
 		fmt.Fprintf(&b, "|prp:%s:%s:%s:%s", s.PRP.Address, s.PRP.Port, s.PRP.Codename, s.PRP.PRPVersion)

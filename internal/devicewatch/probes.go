@@ -81,6 +81,15 @@ func (p *PipelineFastbootProbe) GetVar(ctx context.Context, serial, key string) 
 	return pipeline.FastbootGetVar(ctx, root, serial, key)
 }
 
+// OEM runs a MinKernel `fastboot oem <command>` probe.
+func (p *PipelineFastbootProbe) OEM(ctx context.Context, serial, command string) (string, error) {
+	root, err := p.root()
+	if err != nil {
+		return "", err
+	}
+	return pipeline.FastbootOEM(ctx, root, serial, command)
+}
+
 // ParseFastbootValue extracts `<key>: <value>` from fastboot getvar output
 // (which may arrive on stderr and/or include a "(bootloader) " prefix).
 func ParseFastbootValue(out, key string) string {
@@ -107,4 +116,44 @@ func ParseFastbootUnlocked(out string) string {
 	default:
 		return UnlockUnknown
 	}
+}
+
+var (
+	fastbootPRPPayloadRe = regexp.MustCompile(`(?im)^\s*(?:\(bootloader\)\s*)?prp-version=\s*([^\s\r\n]+)\s*$`)
+	fastbootPRPAbsentRe  = regexp.MustCompile(`(?im)^\s*FAILED\s*\(\s*remote:\s*['"]?no prp['"]?\s*\)`)
+	fastbootOSPayloadRe  = regexp.MustCompile(`(?im)^\s*(?:\(bootloader\)\s*)?os-installed=\s*yes\s*$`)
+	fastbootOSAbsentRe   = regexp.MustCompile(`(?im)^\s*FAILED\s*\(\s*remote:\s*['"]?(?:no bootable os|peacock_boot not found)['"]?\s*\)`)
+)
+
+// ParseFastbootPRPInstalled interprets `oem installedprp` output. MinKernel
+// answers with an OKAY payload `prp-version=<version>` (host fastboot prints
+// it with a "(bootloader) " prefix) or FAIL `no prp` when the recovery image
+// has no PRP marker. Anything else (older MinKernel, transport error) leaves
+// reported false.
+func ParseFastbootPRPInstalled(out string) (installed bool, version string, reported bool) {
+	if m := fastbootPRPPayloadRe.FindStringSubmatch(out); len(m) == 2 {
+		version = strings.TrimSpace(m[1])
+		if strings.EqualFold(version, "unknown") {
+			version = ""
+		}
+		return true, version, true
+	}
+	if fastbootPRPAbsentRe.MatchString(out) {
+		return false, "", true
+	}
+	return false, "", false
+}
+
+// ParseFastbootOSInstalled interprets `oem installedos` output. MinKernel
+// answers `os-installed=yes` only when peacock_boot holds extlinux.conf plus
+// its kernel and initrd, and FAIL when the boot partition is missing or holds
+// no bootable entry.
+func ParseFastbootOSInstalled(out string) (installed bool, reported bool) {
+	if fastbootOSPayloadRe.MatchString(out) {
+		return true, true
+	}
+	if fastbootOSAbsentRe.MatchString(out) {
+		return false, true
+	}
+	return false, false
 }

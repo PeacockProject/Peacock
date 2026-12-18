@@ -172,6 +172,35 @@ func fastbootGetVar(ctx context.Context, r toolRunner, serial, key string) (stri
 	return combined, nil
 }
 
+// FastbootOEM runs `fastboot oem <command>` inside the flash chroot and
+// returns the combined output. Like getvar, fastboot exits non-zero when the
+// device answers FAIL, and the output still carries the reason, so output with
+// a non-zero status is returned rather than discarded.
+func FastbootOEM(ctx context.Context, root, serial, command string) (string, error) {
+	ctx, cancel := withDefaultTimeout(ctx, fastbootProbeTimeout)
+	defer cancel()
+	cleanup, err := mountUSB(root)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	r := &chrootToolRunner{root: root}
+	return fastbootOEM(ctx, r, serial, command)
+}
+
+func fastbootOEM(ctx context.Context, r toolRunner, serial, command string) (string, error) {
+	args := append(serialArgs(serial), "oem", command)
+	out, errb, err := r.Run(ctx, "fastboot", args...)
+	combined := string(append(append([]byte{}, out...), errb...))
+	if ctx.Err() != nil {
+		return combined, ctx.Err()
+	}
+	if err != nil && strings.TrimSpace(combined) == "" {
+		return combined, fmt.Errorf("fastboot oem %s: %w", command, err)
+	}
+	return combined, nil
+}
+
 // FastbootFlash flashes one partition inside the flash chroot.
 func FastbootFlash(ctx context.Context, root, serial, partition, image string) error {
 	ctx, cancel := withDefaultTimeout(ctx, fastbootWriteTimeout)

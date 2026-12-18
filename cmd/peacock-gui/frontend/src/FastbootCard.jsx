@@ -16,6 +16,7 @@ import {
   catalogUsesMinkernel,
   canOfferMinkernelFlash,
   canOfferPrpFlash,
+  fastbootInstallStatus,
   flashWorkflowTitle,
   flashWorkingFor,
   resolveMinkernelMode,
@@ -56,6 +57,7 @@ export default function FastbootCard({
   const stage2 = catalogMinkernel && minkernelMode;
   const alreadyFlashedWaiting = !!(catalogMinkernel && !minkernelMode && minkernelFlashed && !flashWorking);
   const workingDone = !!(flashWorking && flash && flash.done);
+  const installStatus = minkernelMode ? fastbootInstallStatus(fb) : [];
 
   const guide = unlockGuideFor({ manufacturer: st.manufacturer || (dev && dev.manufacturer), model: st.model || (dev && dev.name) });
   const [confirmOpen, setConfirmOpen] = React.useState(false);
@@ -284,6 +286,9 @@ export default function FastbootCard({
                     : "Peacock downloads the signed PRP recovery image for this phone, verifies it, and installs it. The phone then restarts into PRP recovery."))}
             </p>
             <ul className="notes">
+              {installStatus.map((line, i) => (
+                <li key={`status-${i}`}>{line}</li>
+              ))}
               {!unlocked && (
                 <li className="warn">
                   Peacock will check the bootloader lock again before writing anything.

@@ -42,6 +42,31 @@ export function canOfferPrpFlash({ catalogMinkernel, minkernelMode, flashWorking
   return catalogMinkernel ? !!minkernelMode : true;
 }
 
+/* Status lines from MinKernel fastboot OEM probes: whether the PRP recovery
+ * marker footer is present and which version it carries, and whether
+ * peacock_boot holds a bootable PeacockOS entry. Only entries the phone
+ * answered appear; older MinKernel builds leave them unchecked. */
+export function fastbootInstallStatus(fastboot) {
+  const fb = fastboot || {};
+  const lines = [];
+  if (fb.prpChecked) {
+    const version = String(fb.prpVersion || "").trim();
+    if (fb.prpInstalled) {
+      lines.push(version
+        ? `PRP recovery ${version} is installed on this phone.`
+        : "PRP recovery is installed on this phone. Its version could not be read.");
+    } else {
+      lines.push("No PRP recovery image is installed on this phone yet.");
+    }
+  }
+  if (fb.osChecked) {
+    lines.push(fb.osInstalled
+      ? "A bootable PeacockOS installation is present on this phone."
+      : "No bootable PeacockOS installation is present on this phone yet.");
+  }
+  return lines;
+}
+
 export function flashWorkflowTitle(flash) {
   const f = flash || {};
   if (f.done) return f.stage === "minkernel" ? "MinKernel flashed" : "PRP recovery flashed";

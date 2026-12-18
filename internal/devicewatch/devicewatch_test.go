@@ -62,7 +62,9 @@ func (f *fakeADB) Props(ctx context.Context, serial string) (map[string]string, 
 type fakeFastboot struct {
 	serials []string
 	vars    map[string]string
+	oems    map[string]string
 	keys    []string
+	oemCmds []string
 	err     error
 }
 
@@ -73,6 +75,14 @@ func (f *fakeFastboot) Devices(ctx context.Context) ([]string, error) {
 func (f *fakeFastboot) GetVar(ctx context.Context, serial, key string) (string, error) {
 	f.keys = append(f.keys, key)
 	if v, ok := f.vars[key]; ok {
+		return v, nil
+	}
+	return "", nil
+}
+
+func (f *fakeFastboot) OEM(ctx context.Context, serial, command string) (string, error) {
+	f.oemCmds = append(f.oemCmds, command)
+	if v, ok := f.oems[command]; ok {
 		return v, nil
 	}
 	return "", nil
@@ -446,6 +456,143 @@ func TestProbeStockFastbootMinkernelDeviceNotFlagged(t *testing.T) {
 	}
 	if st.MatchedPort != "xiaomi-daisy" {
 		t.Fatalf("MatchedPort = %q, want xiaomi-daisy", st.MatchedPort)
+	}
+}
+
+func TestProbeMinkernelPRPAndOSStatus(t *testing.T) {
+	fb := &fakeFastboot{
+		serials: []string{"MinKernel-msm8953"},
+		vars:    map[string]string{"product": "product: MinKernel\n"},
+		oems: map[string]string{
+			"installedprp": "(bootloader) prp-version=0.0.46\nOKAY [  0.001s]\n",
+			"installedos":  "(bootloader) os-installed=yes\nOKAY [  0.001s]\n",
+		},
+	}
+	w := NewWatcher()
+	w.Fastboot = fb
+	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+	w.MinkernelHint = func(string) string { return "xiaomi-daisy" }
+	st := w.ProbeOnce(context.Background())
+	if st.State != StateFastboot || st.Fastboot == nil || !st.Fastboot.Minkernel {
+		t.Fatalf("state = %+v fastboot=%+v", st, st.Fastboot)
+	}
+	if !st.Fastboot.PRPInstalled || st.Fastboot.PRPVersion != "0.0.46" || !st.Fastboot.PRPChecked || !st.Fastboot.OSInstalled || !st.Fastboot.OSChecked {
+		t.Fatalf("fastboot status = %+v", st.Fastboot)
+	}
+	if strings.Join(fb.oemCmds, ",") != "installedprp,installedos" {
+		t.Fatalf("oem commands = %v", fb.oemCmds)
+	}
+	if st.MatchedPort != "xiaomi-daisy" || !st.Supported {
+		t.Fatalf("matched = %q supported=%v", st.MatchedPort, st.Supported)
+	}
+}
+
+func TestProbeMinkernelPRPAndOSFailReplies(t *testing.T) {
+	fb := &fakeFastboot{
+		serials: []string{"MinKernel-msm8953"},
+		vars:    map[string]string{"product": "product: MinKernel\n"},
+		oems: map[string]string{
+			"installedprp": "FAILED (remote: 'no prp')\nfastboot: error: Command failed\n",
+			"installedos":  "FAILED (remote: 'no bootable os')\nfastboot: error: Command failed\n",
+		},
+	}
+	w := NewWatcher()
+	w.Fastboot = fb
+	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+	w.MinkernelHint = func(string) string { return "xiaomi-daisy" }
+	st := w.ProbeOnce(context.Background())
+	if st.Fastboot == nil {
+		t.Fatalf("state = %+v", st)
+	}
+	if st.Fastboot.PRPInstalled || st.Fastboot.PRPVersion != "" || !st.Fastboot.PRPChecked || st.Fastboot.OSInstalled || !st.Fastboot.OSChecked {
+		t.Fatalf("failed probes should be reported absent: %+v", st.Fastboot)
+	}
+	if st.Error != "" {
+		t.Fatalf("optional probe FAIL must not set state error: %q", st.Error)
+	}
+}
+
+func TestProbeMinkernelOEMUnsupportedLeavesUnchecked(t *testing.T) {
+	fb := &fakeFastboot{
+		serials: []string{"MinKernel-msm8953"},
+		vars:    map[string]string{"product": "product: MinKernel\n"},
+		oems: map[string]string{
+			"installedprp": "FAILED (remote: 'unknown command')\nfastboot: error: Command failed\n",
+			"installedos":  "FAILED (remote: 'unknown command')\nfastboot: error: Command failed\n",
+		},
+	}
+	w := NewWatcher()
+	w.Fastboot = fb
+	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+	w.MinkernelHint = func(string) string { return "xiaomi-daisy" }
+	st := w.ProbeOnce(context.Background())
+	if st.Fastboot == nil || st.Fastboot.PRPChecked || st.Fastboot.OSChecked {
+		t.Fatalf("unknown command must leave status unchecked: %+v", st.Fastboot)
+	}
+	if st.Fastboot.PRPInstalled || st.Fastboot.OSInstalled || st.Error != "" {
+		t.Fatalf("unexpected flags/error: %+v", st)
+	}
+}
+
+func TestProbeNonMinkernelSkipsOEM(t *testing.T) {
+	fb := &fakeFastboot{
+		serials: []string{"18002ff0"},
+		vars:    map[string]string{"product": "product: daisy\n", "unlocked": "unlocked: yes\n"},
+		oems: map[string]string{
+			"installedprp": "FAILED (remote: 'no prp')\n",
+			"installedos":  "FAILED (remote: 'no bootable os')\n",
+		},
+	}
+	w := NewWatcher()
+	w.Fastboot = fb
+	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+	st := w.ProbeOnce(context.Background())
+	if st.State != StateFastboot || st.Fastboot == nil || st.Fastboot.Minkernel {
+		t.Fatalf("state = %+v", st)
+	}
+	if len(fb.oemCmds) != 0 {
+		t.Fatalf("stock fastboot was probed with oem commands: %v", fb.oemCmds)
+	}
+}
+
+func TestParseFastbootOEMHelpers(t *testing.T) {
+	cases := []struct {
+		name        string
+		out         string
+		wantIn      bool
+		wantVer     string
+		wantChecked bool
+	}{
+		{"bootloader prefix", "(bootloader) prp-version=0.0.46\nOKAY [  0.001s]\n", true, "0.0.46", true},
+		{"bare payload", "prp-version=0.0.46\nOKAY [  0.001s]\n", true, "0.0.46", true},
+		{"unknown version", "(bootloader) prp-version=unknown\nOKAY [ 0.001s]\n", true, "", true},
+		{"no marker", "FAILED (remote: 'no prp')\nfastboot: error: Command failed\n", false, "", true},
+		{"old firmware", "FAILED (remote: 'unknown command')\nfastboot: error: Command failed\n", false, "", false},
+		{"empty", "", false, "", false},
+	}
+	for _, tc := range cases {
+		gotIn, gotVer, gotChecked := ParseFastbootPRPInstalled(tc.out)
+		if gotIn != tc.wantIn || gotVer != tc.wantVer || gotChecked != tc.wantChecked {
+			t.Errorf("%s: installed=%v version=%q checked=%v, want %v %q %v", tc.name, gotIn, gotVer, gotChecked, tc.wantIn, tc.wantVer, tc.wantChecked)
+		}
+	}
+	if ok, checked := ParseFastbootOSInstalled("(bootloader) os-installed=yes\nOKAY [  0.001s]\n"); !ok || !checked {
+		t.Errorf("os-installed=yes: installed=%v checked=%v", ok, checked)
+	}
+	if ok, checked := ParseFastbootOSInstalled("FAILED (remote: 'no bootable os')\n"); ok || !checked {
+		t.Errorf("no bootable os: installed=%v checked=%v", ok, checked)
+	}
+	if ok, checked := ParseFastbootOSInstalled("FAILED (remote: 'peacock_boot not found')\n"); ok || !checked {
+		t.Errorf("peacock_boot not found: installed=%v checked=%v", ok, checked)
+	}
+	for _, out := range []string{
+		"FAILED (remote: 'unknown command')\n",
+		"(bootloader) os-installed=no\nOKAY [ 0.001s]\n",
+		"",
+	} {
+		if ok, checked := ParseFastbootOSInstalled(out); ok || checked {
+			t.Errorf("ParseFastbootOSInstalled(%q) = %v,%v, want false,false", out, ok, checked)
+		}
 	}
 }
 
