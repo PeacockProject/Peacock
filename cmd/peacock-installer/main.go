@@ -1,14 +1,14 @@
 // peacock-installer — Wails desktop GUI for installing PeacockOS to a
 // target disk from the live ISO.
 //
-// This is the live-ISO companion to peacock-builder. Where the builder
+// This is the live-ISO companion to peacock-gui. Where the desktop app
 // runs on a workstation and produces flashable images, the installer
 // runs on the booted live medium and writes the system to internal
 // storage. Both binaries share the same Wails skeleton shape so the
 // React frontend stays largely binary-agnostic.
 //
 // The frontend is a Vite + React tree that symlinks the shared mock
-// components from cmd/peacock-builder/frontend/src/. See "Frontend
+// components from cmd/peacock-gui/frontend/src/. See "Frontend
 // sharing decision" in the plan: keeping one physical copy of the JSX
 // avoids drift, and per-binary App.jsx mounts only the install flow.
 //

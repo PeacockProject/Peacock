@@ -14,7 +14,7 @@ service manager, desktop, and distro userland.
 The CLI builds the base and its boot artifacts: it compiles ports in a distro
 chroot, builds the initramfs via `peacock-mkinitfs`, assembles the base rootfs
 with the active flavor under `/flavors/<flavor>`, and writes a per-device disk
-image plus `boot.img`. The flash-set path (used by the builder GUI) adds the
+image plus `boot.img`. The flash-set path (used by Peacock GUI) adds the
 bootloader and PRP recovery images (`mk` chainloader, `lk2nd`).
 `peacock build-packages` produces standalone `.feather` packages for the base
 layer, `peacock build-native` turns a port into a package for a target
@@ -29,8 +29,8 @@ the initramfs builder (that's [peacock-mkinitfs](../peacock-mkinitfs/)); it is
 not the package source (that's [peacock-ports](../peacock-ports/)). Peacock
 orchestrates all of them.
 
-The repo also ships two Wails front-ends: `cmd/peacock-builder` (desktop
-build/flash GUI over `internal/pipeline`) and `cmd/peacock-installer` (the
+The repo also ships two Wails front-ends: `cmd/peacock-gui` (desktop
+device, flash, and PRP session GUI) and `cmd/peacock-installer` (the
 live-ISO install-to-disk GUI over `internal/installer`).
 
 ## How it fits in
@@ -135,7 +135,7 @@ requests an Android boot image. `build-packages` writes `.feather` archives to
 `<workdir>/native-packages/<flavor>/<arch>/`; it runs the port's phases in a
 rootfs made from the flavor's pinned `install.toml` archive, then generates
 and runs that distro's recipe. The bootloader and PRP recovery images are built
-by the flash-set path used by the builder GUI.
+by the flash-set path used by Peacock GUI.
 
 `peacock-ports/tools/pack-flavor-base.sh` wraps `bootstrap-flavor` into a
 `flavor-<name>-base` feather for ftr/assemble flows. The on-device installer
@@ -153,7 +153,7 @@ Peacock/
 ├── cmd/
 │   ├── peacock/           CLI: build, build-packages, bootstrap-flavor, chroot,
 │   │                      doctor, init
-│   ├── peacock-builder/   Wails desktop builder/flash GUI
+│   ├── peacock-gui/       Wails desktop device/flash GUI
 │   └── peacock-installer/ Wails live-ISO install-to-disk GUI
 ├── internal/
 │   ├── builder/           chroot orchestration, port builds, image assembly

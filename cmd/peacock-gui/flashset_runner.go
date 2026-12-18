@@ -53,8 +53,8 @@ func (a *App) runFlashSet(device string) {
 	if logPath, logFile, err := openSessionLog(workDir, "flashset-"+device); err == nil {
 		defer logFile.Close()
 		writers = []io.Writer{prev, logFile, emitter}
-		fmt.Fprintf(logFile, "[peacock-builder] flashset (bootloader + PRP recovery) for %s\n", device)
-		fmt.Fprintf(emitter, "[peacock-builder] flashset for %s (log: %s)\n", device, logPath)
+		fmt.Fprintf(logFile, "[peacock-gui] flashset (bootloader + PRP recovery) for %s\n", device)
+		fmt.Fprintf(emitter, "[peacock-gui] flashset for %s (log: %s)\n", device, logPath)
 	}
 	runner.SetLogWriter(io.MultiWriter(writers...))
 	defer runner.SetLogWriter(prev)

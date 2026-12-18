@@ -3,7 +3,7 @@ package main
 // cobra `peacock build` command. Thin wrapper around
 // internal/pipeline.Runner — the actual orchestration (5 phases, all
 // the chroot helpers, image assembly) lives in internal/pipeline so the
-// peacock-builder Wails GUI can call into it in-process instead of
+// peacock-gui Wails GUI can call into it in-process instead of
 // subprocess-execing the CLI.
 //
 // What stays here:

@@ -1,7 +1,7 @@
-# Plan: PeacockBuilder assembles from genmirror (not compile-from-scratch)
+# Plan: Peacock GUI assembles from genmirror (not compile-from-scratch)
 
 **Status:** design only — not implemented.  
-**Goal:** desktop PeacockBuilder builds installable artifacts by **fetching signed packages from genmirror**, so the same app can ship on **Linux, Windows, and macOS**. Compile-from-ports stays a Linux/CI path.
+**Goal:** desktop Peacock GUI builds installable artifacts by **fetching signed packages from genmirror**, so the same app can ship on **Linux, Windows, and macOS**. Compile-from-ports stays a Linux/CI path.
 
 Related docs:
 
@@ -13,7 +13,7 @@ Related docs:
 
 ## 1. Problem
 
-PeacockBuilder (`cmd/peacock-builder`) is a Wails GUI over `internal/pipeline`, which today:
+Peacock GUI (`cmd/peacock-gui`) is a Wails GUI over `internal/pipeline`, which today:
 
 - bootstraps **host/build chroots**
 - **compiles** ports (`BuildPackageInChroot`) including kernels
@@ -39,7 +39,7 @@ Rule: **the desktop app must never fall back to local compile** when a package i
 
 ## 3. Target user flows
 
-### 3.1 Phone (primary for multi-OS Builder)
+### 3.1 Phone (primary for multi-OS Peacock GUI)
 
 1. User picks device + flavor (and any UI options that map to published packages).
 2. App resolves the **package set** (same rules as `prp-install` where possible).
@@ -94,7 +94,7 @@ Kernel/initramfs must be **fully prepared on the farm** (no host `mkinitcpio` / 
 ## 6. Architecture (proposed)
 
 ```
-cmd/peacock-builder          UI: Assemble = default; Compile = Linux-only tab/flag
+cmd/peacock-gui              UI: Assemble = default; Compile = Linux-only tab/flag
         │
         ▼
 internal/assemble            NEW: resolve → fetch → verify → stage/flash-set
@@ -118,7 +118,7 @@ Concrete library work:
    - Alternative: pure-Go unpack of `.feather` (already partially done for flash-set materialize) + signature verify in Go.
 3. **Flash-set publishing convention**
    - Document how CI names and indexes per-device flash payloads on genmirror (paths, checksums, which partitions).
-   - Builder only consumes that index; it does not invent partition layout.
+   - Peacock GUI only consumes that index; it does not invent partition layout.
 4. **GUI**
    - Default flow: Assemble.
    - Explicit “Developer: build from ports” only when `runtime.GOOS == "linux"` (or doctor reports compile deps OK).
@@ -165,13 +165,13 @@ Incomplete devices: show in catalog as “not published” rather than offering 
 ### Phase 1 — Linux Assemble backend
 
 - Implement `internal/assemble` used by CLI: e.g. `peacock assemble --device … --flavor …`.
-- Builder GUI option “Assemble from genmirror” on Linux, no chroot compile.
+- Peacock GUI option “Assemble from genmirror” on Linux, no chroot compile.
 - Prove bit-comparable install to `prp-install` package set for one device (e.g. daisy or ginkgo when published).
 
 ### Phase 2 — Flash-set UX
 
 - CI publishes flash-set for pilot device.
-- Builder downloads set + flashes; no rootfs chroot on host.
+- Peacock GUI downloads set + flashes; no rootfs chroot on host.
 
 ### Phase 3 — Windows / macOS app
 
@@ -219,4 +219,4 @@ Incomplete devices: show in catalog as “not published” rather than offering 
 
 ## 13. One-line summary
 
-**Farm compiles and publishes; PeacockBuilder only verifies, assembles, and flashes — so Windows and macOS can ship the same product path `prp-install` already uses on the phone.**
+**Farm compiles and publishes; Peacock GUI only verifies, assembles, and flashes — so Windows and macOS can ship the same product path `prp-install` already uses on the phone.**

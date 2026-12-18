@@ -1,7 +1,7 @@
 package main
 
-// RunDoctor binding — installer-side variant of the builder's doctor
-// probe. The builder ships the full host probe table (qemu-static,
+// RunDoctor binding — installer-side variant of Peacock GUI's doctor
+// probe. Peacock GUI ships the full host probe table (qemu-static,
 // cross-gcc, pacman/apt/apk, etc.) because it has to assemble a rootfs
 // for an arbitrary target. The installer only writes a pre-built
 // rootfs to disk, so its prerequisite set is much smaller:
@@ -18,11 +18,11 @@ package main
 //     check just to fail mid-install.
 //
 // We could reuse internal/host's table-driven probe runner, but its
-// canonical table is loaded with builder-specific entries we don't
+// canonical table is loaded with GUI-specific entries we don't
 // want. Easier to build a small installer-local probe list here.
 //
 // The JSON wire shapes (DoctorReport / DoctorSummary / ProbeResultDTO)
-// are shared with peacock-builder via internal/guidto, so the existing
+// are shared with peacock-gui via internal/guidto, so the existing
 // "Check host" tile renders without any frontend changes.
 
 import (
@@ -76,7 +76,7 @@ var installerProbes = []installerProbe{
 
 // RunDoctor walks installerProbes, doing a PATH lookup per probe, and
 // returns the JSON-shaped report. We don't take any args (unlike the
-// builder's flavor/device/useHostChroot triple) because the installer
+// peacock-gui's flavor/device/useHostChroot triple) because the installer
 // doesn't have flavor / cross-arch dimensions to filter on.
 func (a *App) RunDoctor() (guidto.DoctorReport, error) {
 	results := make([]guidto.ProbeResultDTO, 0, len(installerProbes))

@@ -2,9 +2,9 @@
  *
  * The installer is single-purpose: it boots straight into the install
  * wizard. It shares InstallFlow, Run, shared atoms, and app.css with
- * peacock-builder through symlinks. The API is injected from this binary's
+ * peacock-gui through symlinks. The API is injected from this binary's
  * bindings because a bare `./api.js` import inside InstallFlow resolves to
- * the builder's api. */
+ * the GUI's api. */
 import React from "react";
 import InstallFlow from "./InstallFlow.jsx";
 import * as api from "./api.js";

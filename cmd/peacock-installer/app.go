@@ -1,7 +1,7 @@
 package main
 
 // App is the Wails-bound struct. Mirrors the shape of
-// cmd/peacock-builder/app.go (same map-of-cancels pattern) so the React
+// cmd/peacock-gui/app.go (same map-of-cancels pattern) so the React
 // frontend bindings stay symmetrical between the two binaries — the
 // only difference is "builds" became "installs".
 

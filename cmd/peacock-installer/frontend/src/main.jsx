@@ -1,6 +1,6 @@
 /* main.jsx: ReactDOM mount.
  *
- * Mirrors peacock-builder's main.jsx; the only divergence is App.jsx,
+ * Mirrors peacock-gui's main.jsx; the only divergence is App.jsx,
  * which here mounts only the install flow (no BuildFlow / Home tile
  * grid). styles/app.css is symlinked across the two binaries so they
  * share one source of CSS. */

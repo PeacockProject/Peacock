@@ -86,11 +86,11 @@ file; leaving them here so it's clear what's underway vs. what's still untouched
       should make both rootfs refreshes and repeated builds fast without
       changing the package-set or trust model.
 
-### PeacockBuilder Wails app (phase 5+ follow-ups)
+### Peacock GUI Wails app (phase 5+ follow-ups)
 
 Phases 0–4 + bindings landed (`8409ffc`..`0df0cfe`). 9.8 MB Wails binary builds
 on Linux; frontend is the adapted React mock at
-`cmd/peacock-builder/frontend/`. Open items:
+`cmd/peacock-gui/frontend/`. Open items:
 
 - [ ] **In-process pipeline call.** The locked plan-decision was "in-process";
       Phase 3's `StartBuild` ships as a **subprocess exec** of `peacock build`
@@ -101,7 +101,7 @@ on Linux; frontend is the adapted React mock at
       non-main package like `internal/pipeline/` or `pkg/buildpipeline/`.
       The DTO + Wails event shape (`build:log`, `build:error`, `build:done`)
       stays stable so the swap is body-only inside `build_runner.go`.
-- [/] **Phase 5 sudo handling.** `cmd/peacock-builder/sudo.go` landed —
+- [/] **Phase 5 sudo handling.** `cmd/peacock-gui/sudo.go` landed —
       `EnsureBuildPrivileges` + `SudoPrivilegeMode` are wired into
       `app.startup`. Linux checks `sudo -n true` then falls back to
       `pkexec sudo -v`; macOS falls back to an `osascript ... with
@@ -117,7 +117,7 @@ on Linux; frontend is the adapted React mock at
   - [ ] Evaluate `Security.framework`'s
         `AuthorizationExecuteWithPrivileges` as a macOS replacement
         for the osascript shellout (deprecated but still functional).
-- [/] **Phase 6 distribution targets.** `cmd/peacock-builder/Makefile`
+- [/] **Phase 6 distribution targets.** `cmd/peacock-gui/Makefile`
       landed with `appimage` / `dmg` / `exe` / `all` / `clean` /
       `help` targets. Wraps `wails build` per platform and bundles via
       `appimagetool` / `create-dmg`; `exe` ships as a single .exe (no
@@ -138,7 +138,7 @@ on Linux; frontend is the adapted React mock at
       `bootloader.go`, `user.go`, `system.go`, `pipeline.go`, `runner.go`,
       `installer_test.go`). 12 test funcs / 34 subtests pass. Wails app at
       `cmd/peacock-installer/` shares the React mock via symlinks back to
-      `cmd/peacock-builder/frontend/src/`. Open follow-ups:
+      `cmd/peacock-gui/frontend/src/`. Open follow-ups:
   - [ ] **End-to-end exercise on a live USB VM.** `CreateLayout`,
         `FormatPartitions`, `CopyLiveRootfs`, `InstallBootloader`,
         `CreateUser`, `RunInstall` all execute real shell-outs against

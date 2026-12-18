@@ -26,7 +26,7 @@ type Device struct {
 	} `toml:"device"`
 
 	// Support is a free-form map of feature → state, surfaced by the
-	// peacock-builder GUI's "What works on this device" matrix.
+	// peacock-gui's "What works on this device" matrix.
 	// Conventional keys: calls, sms, wifi, bluetooth, touch, gpu,
 	// battery, audio, camrear, camfront, gps, sensors, modem. State
 	// values: "ok" | "partial" | "none". Notes go in <key>_note.

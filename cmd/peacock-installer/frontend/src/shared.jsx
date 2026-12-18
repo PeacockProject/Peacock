@@ -1,1 +1,1 @@
-../../../peacock-builder/frontend/src/shared.jsx
+../../../peacock-gui/frontend/src/shared.jsx

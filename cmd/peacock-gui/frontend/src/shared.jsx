@@ -1,4 +1,4 @@
-/* shared.jsx: PeacockBuilder shared atoms + shell */
+/* shared.jsx: Peacock GUI shared atoms + shell */
 import React from "react";
 
 const PKBASE = import.meta.env.BASE_URL;

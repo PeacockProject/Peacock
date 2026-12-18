@@ -3,7 +3,7 @@ package main
 import "sync"
 
 // logStore is an app-scoped, in-memory accumulation of installer output, keyed
-// by event channel ("install:log"). Mirrors cmd/peacock-builder/logbuf.go.
+// by event channel ("install:log"). Mirrors cmd/peacock-gui/logbuf.go.
 //
 // It exists because live log delivery is fire-and-forget EventsEmit: the log
 // view only receives lines emitted AFTER it subscribes, so it silently misses

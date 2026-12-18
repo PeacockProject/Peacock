@@ -352,7 +352,7 @@ export default function DeviceHub({ appClass }) {
           <div>
             <h2 className="section-title">Connect your phone</h2>
             <p className="prose">
-              Plug the phone into this computer with a USB data cable. PeacockOS Builder
+              Plug the phone into this computer with a USB data cable. PeacockOS
               recognizes it automatically and guides you through the next step.
             </p>
           </div>
@@ -380,7 +380,7 @@ export default function DeviceHub({ appClass }) {
     <React.Fragment>
       <span className="sbar-group">PeacockOS {APP_VERSION}</span>
       <span className="sbar-sep" aria-hidden="true" />
-      <span className="sbar-group">PeacockOS Builder</span>
+      <span className="sbar-group">Peacock GUI</span>
       <span className="sbar-right">
         <span className="live-dot" aria-hidden="true" />
         <span>{stateName === "none" ? "Watching for a phone" : ui.label}</span>

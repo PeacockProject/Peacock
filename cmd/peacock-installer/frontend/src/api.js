@@ -1,6 +1,6 @@
 /* api.js: Wails binding shims for the installer frontend.
  *
- * Strategy mirrors peacock-builder's api.js:
+ * Strategy mirrors peacock-gui's api.js:
  *   1. Prefer the generated wailsjs/go/main/App module when Wails has
  *      built it (lands at frontend/src/wailsjs/go/main/App.js on
  *      `wails build` / `wails dev`).

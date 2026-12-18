@@ -552,7 +552,7 @@ func featherPackageName(path string) string {
 
 // FtrBinary locates the feather (ftr) CLI. ftr is NOT a host dependency users
 // must install: it's a sibling binary in the monorepo (feather/ftr) and is
-// bundled beside peacock-builder in distribution. Resolution order:
+// bundled beside peacock-gui in distribution. Resolution order:
 //  1. $PEACOCK_FTR                       (explicit override)
 //  2. bundled beside the executable      (AppImage/dist ships ftr next to us)
 //  3. <monorepo>/feather/ftr             (dev: found by walking up from the exe)
@@ -568,7 +568,7 @@ func FtrBinary() (string, error) {
 		if p, ok := ftrExecCandidate(filepath.Join(dir, "ftr")); ok {
 			return p, nil
 		}
-		// Dev tree: peacock-builder builds under Peacock/cmd/peacock-builder/
+		// Dev tree: peacock-gui builds under Peacock/cmd/peacock-gui/
 		// build/bin/, and feather/ftr is a sibling of Peacock/ at the monorepo
 		// root. Walk up looking for a feather/ftr sibling rather than hardcoding
 		// the nesting depth.

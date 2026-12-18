@@ -1,4 +1,4 @@
-// peacock-builder — Wails desktop GUI for the Peacock CLI.
+// peacock-gui: Wails desktop GUI for PeacockOS devices.
 //
 // This is the Wails v2 host process. It embeds the Vite-bundled React
 // frontend under frontend/dist/ via go:embed, wires the App struct that
@@ -32,7 +32,7 @@ var assets embed.FS
 func main() {
 	app := NewApp()
 	err := wails.Run(&options.App{
-		Title:  "PeacockOS Builder",
+		Title:  "PeacockOS",
 		Width:  1280,
 		Height: 800,
 		AssetServer: &assetserver.Options{

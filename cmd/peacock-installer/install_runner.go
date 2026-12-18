@@ -4,7 +4,7 @@ package main
 // the internal/installer package's pipeline and stream progress to the
 // React Run.jsx screen via Wails events.
 //
-// Event names (mirror builder's "build:*" shape):
+// Event names (mirror Peacock GUI's "build:*" shape):
 //   - "install:log"   — chunked log lines (string payload)
 //   - "install:phase" — Progress JSON payload (phase + percent + msg)
 //   - "install:error" — fatal error path (string payload)
@@ -12,7 +12,7 @@ package main
 //
 // The Run.jsx component is configurable via the event-name prefix it
 // subscribes to (see the prop drilled in api.js); the install side
-// emits "install:*" and the builder emits "build:*".
+// emits "install:*" and Peacock GUI emits "build:*".
 //
 // runInstallFn is a package-level function variable that defaults to
 // installer.RunInstall. Tests substitute a fake that emits a canned

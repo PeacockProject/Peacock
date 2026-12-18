@@ -1,4 +1,4 @@
-# peacock-builder distribution targets.
+# peacock-gui distribution targets.
 #
 # `make appimage` builds Linux + bundles AppImage.
 # `make dmg`     builds macOS universal app + creates .dmg.
@@ -11,7 +11,7 @@ WAILS ?= $(HOME)/go/bin/wails
 APPIMAGETOOL ?= appimagetool
 CREATEDMG ?= create-dmg
 
-# feather (ftr) is a runtime dependency of the builder, NOT a host dep users
+# feather (ftr) is a runtime dependency of Peacock GUI, NOT a host dep users
 # install — bundle it beside the binary. FtrBinary() finds it next to the exe.
 FEATHER_DIR ?= $(CURDIR)/../../../feather
 FTR ?= $(FEATHER_DIR)/ftr
@@ -28,50 +28,50 @@ appimage:
 	@echo "-> wrapping into AppImage..."
 	rm -rf dist/AppDir
 	mkdir -p dist/AppDir/usr/bin
-	cp build/bin/peacock-builder dist/AppDir/usr/bin/
+	cp build/bin/peacock-gui dist/AppDir/usr/bin/
 	@$(MAKE) -C "$(FEATHER_DIR)" >/dev/null 2>&1 || true
 	@test -x "$(FTR)" || { echo "error: ftr not built at $(FTR); run 'make -C feather'"; exit 1; }
 	cp "$(FTR)" dist/AppDir/usr/bin/ftr
-	cp build/appicon.png dist/AppDir/peacock-builder.png || true
+	cp build/appicon.png dist/AppDir/peacock-gui.png || true
 	printf '%s\n' \
 		'[Desktop Entry]' \
-		'Name=PeacockBuilder' \
-		'Exec=peacock-builder' \
-		'Icon=peacock-builder' \
+		'Name=Peacock GUI' \
+		'Exec=peacock-gui' \
+		'Icon=peacock-gui' \
 		'Type=Application' \
 		'Categories=Development;' \
-		> dist/AppDir/peacock-builder.desktop
+		> dist/AppDir/peacock-gui.desktop
 	printf '%s\n' \
 		'#!/bin/sh' \
 		'HERE="$$(dirname "$$(readlink -f "$$0")")"' \
-		'exec "$$HERE/usr/bin/peacock-builder" "$$@"' \
+		'exec "$$HERE/usr/bin/peacock-gui" "$$@"' \
 		> dist/AppDir/AppRun
 	chmod +x dist/AppDir/AppRun
-	$(APPIMAGETOOL) dist/AppDir dist/peacock-builder-$(VERSION)-x86_64.AppImage
+	$(APPIMAGETOOL) dist/AppDir dist/peacock-gui-$(VERSION)-x86_64.AppImage
 
 dmg:
 	$(WAILS) build -platform darwin/universal -ldflags "$(LDFLAGS)"
 	@echo "-> creating .dmg..."
 	mkdir -p dist
 	$(CREATEDMG) \
-		--volname "PeacockBuilder $(VERSION)" \
+		--volname "Peacock GUI $(VERSION)" \
 		--window-size 600 400 \
-		--icon "PeacockBuilder.app" 175 200 \
-		--hide-extension "PeacockBuilder.app" \
+		--icon "peacock-gui.app" 175 200 \
+		--hide-extension "peacock-gui.app" \
 		--app-drop-link 425 200 \
-		dist/peacock-builder-$(VERSION).dmg \
-		build/bin/PeacockBuilder.app
+		dist/peacock-gui-$(VERSION).dmg \
+		build/bin/peacock-gui.app
 
 exe:
-	$(WAILS) build -platform windows/amd64 -ldflags "$(LDFLAGS)" -o peacock-builder-$(VERSION).exe
+	$(WAILS) build -platform windows/amd64 -ldflags "$(LDFLAGS)" -o peacock-gui-$(VERSION).exe
 	mkdir -p dist
-	mv build/bin/peacock-builder-$(VERSION).exe dist/
+	mv build/bin/peacock-gui-$(VERSION).exe dist/
 
 clean:
 	rm -rf build/ dist/
 
 help:
-	@echo "PeacockBuilder distribution Makefile"
+	@echo "Peacock GUI distribution Makefile"
 	@echo
 	@echo "Targets:"
 	@echo "  appimage  Build the Linux AppImage (requires wails, appimagetool)"

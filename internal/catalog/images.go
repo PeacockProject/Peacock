@@ -239,7 +239,7 @@ func (c *Client) EnsureImage(ctx context.Context, img Image, progress ProgressFu
 		cleanup()
 		return "", err
 	}
-	req.Header.Set("User-Agent", "peacock-builder/catalog")
+	req.Header.Set("User-Agent", "peacock-gui/catalog")
 	resp, err := downloadClient.Do(req)
 	if err != nil {
 		cleanup()

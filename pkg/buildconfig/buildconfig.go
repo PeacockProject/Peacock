@@ -1,6 +1,6 @@
 // Package buildconfig defines the exported configuration struct that drives
 // the Peacock build pipeline from a non-cobra entry point (notably the
-// peacock-builder Wails GUI under cmd/peacock-builder/).
+// peacock-gui Wails GUI under cmd/peacock-gui/).
 //
 // The cobra `peacock build` command reads viper into one of these and hands
 // it to cmd/peacock.RunBuildPipeline; a GUI builds the same struct from form

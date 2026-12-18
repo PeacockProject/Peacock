@@ -664,7 +664,7 @@ func (f *PackageFetcher) fetchBytes(ctx context.Context, rawURL string, limit in
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "peacock-builder/prp-packages")
+	req.Header.Set("User-Agent", "peacock-gui/prp-packages")
 	resp, err := f.httpClient().Do(req)
 	if err != nil {
 		return nil, err
@@ -714,7 +714,7 @@ func (f *PackageFetcher) openStream(ctx context.Context, rawURL string) (io.Read
 	if err != nil {
 		return nil, 0, err
 	}
-	req.Header.Set("User-Agent", "peacock-builder/prp-packages")
+	req.Header.Set("User-Agent", "peacock-gui/prp-packages")
 	resp, err := dl.Do(req)
 	if err != nil {
 		return nil, 0, err

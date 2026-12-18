@@ -196,7 +196,7 @@ func (c *Client) Connect(ctx context.Context) (*Snapshot, error) {
 	helloCtx, cancel := context.WithTimeout(ctx, c.callTimeout)
 	rawHello, err := conn.Call(helloCtx, "hello", map[string]any{
 		"proto":  ProtocolVersion,
-		"client": map[string]any{"name": "peacock-builder"},
+		"client": map[string]any{"name": "peacock-gui"},
 	})
 	cancel()
 	if err != nil {

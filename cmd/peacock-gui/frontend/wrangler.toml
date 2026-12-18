@@ -1,4 +1,4 @@
-name = "peacock-builder-preview"
+name = "peacock-gui-preview"
 compatibility_date = "2025-01-15"
 
 # Static SPA — Cloudflare serves dist/ directly via the Workers Assets binding.

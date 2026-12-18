@@ -318,7 +318,7 @@ func (c *Client) getBytes(ctx context.Context, rawURL string, limit int64) ([]by
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "peacock-builder/catalog")
+	req.Header.Set("User-Agent", "peacock-gui/catalog")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err

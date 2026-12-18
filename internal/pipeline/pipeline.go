@@ -1,6 +1,6 @@
 // Package pipeline lifts the Peacock build orchestration out of the
 // cmd/peacock main package so non-cobra callers (the Wails GUI under
-// cmd/peacock-builder, integration tests, future automation tooling)
+// cmd/peacock-gui, integration tests, future automation tooling)
 // can drive a build in-process instead of subprocess-execing the CLI.
 //
 // The cobra `peacock build` command became a thin wrapper that builds
@@ -42,7 +42,7 @@ import (
 // call in a test that skips Run still hits the dev-layout path.
 //
 // CONCURRENCY: this is package-global, so it is NOT safe for two builds at
-// once. The GUI (cmd/peacock-builder) serializes build + flashset execution
+// once. The GUI (cmd/peacock-gui) serializes build + flashset execution
 // via App.buildRunMu for exactly this reason; the CLI runs one build per
 // process. Threading the resolved root (and the runner log writer/context)
 // per-build would remove the global and the serialization requirement —

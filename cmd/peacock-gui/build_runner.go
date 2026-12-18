@@ -158,8 +158,8 @@ func (a *App) runBuild(ctx context.Context, buildID string, cfg buildconfig.Buil
 	runner.SetLogWriter(writer)
 	runner.SetContext(ctx)
 
-	fmt.Fprintf(writer, "[peacock-builder] starting build %s (log: %s)\n", buildID, logPath)
-	fmt.Fprintf(writer, "[peacock-builder] device=%s flavor=%s init=%s\n", cfg.Device, cfg.Flavor, cfg.InitSystem)
+	fmt.Fprintf(writer, "[peacock-gui] starting build %s (log: %s)\n", buildID, logPath)
+	fmt.Fprintf(writer, "[peacock-gui] device=%s flavor=%s init=%s\n", cfg.Device, cfg.Flavor, cfg.InitSystem)
 
 	// Emit structured phase ticks so the React progress ring + step
 	// list advance (the log pane fills from build:log; this drives the

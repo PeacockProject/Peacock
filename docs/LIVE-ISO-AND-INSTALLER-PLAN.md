@@ -11,7 +11,7 @@ on a **PC**. Investigation changed the shape of this work in three ways worth st
 2. **Flavors have no kernel, and must never have one.** Verified: the Debian and Fedora flavor
    tarballs ship an **empty `/boot` and no `/lib/modules`**. Per the user's rule, that is also the
    intended design — *PeacockOS owns the kernel, flavors are purely the user's choice of userland.*
-3. **The builder has never produced a bootable x86_64 image.** It makes a partitioned `.img` (GPT,
+3. **The build path has never produced a bootable x86_64 image.** It makes a partitioned `.img` (GPT,
    ext2 boot + ext4 root) but installs **no bootloader at all** — `build.go`'s own help text claims
    "4. Installing the bootloader", which never happens. GRUB is supplied at *run* time by
    `run-qemu.sh`'s throwaway rescue ISO.
@@ -39,11 +39,11 @@ Without this nothing else matters. Concrete breaks found:
 - `InstallFlow.jsx:24-28` hard-codes a fake disk list; `:71` runs the simulated `installScript`.
   The built bundle has **zero** occurrences of `StartInstall`/`ListDisks`/`GetLog`.
 - **Root cause:** `cmd/peacock-installer/frontend/src/{InstallFlow,Run,shared}.jsx` are **symlinks
-  into the builder tree** and `vite.config.js` has `preserveSymlinks` OFF, so their `./api.js`
-  resolves to the *builder's* api.js — never the installer's, the only file defining `StartInstall`.
+  into the GUI tree** and `vite.config.js` has `preserveSymlinks` OFF, so their `./api.js`
+  resolves to the *GUI's* api.js — never the installer's, the only file defining `StartInstall`.
 - `installer.Progress` has no JSON tags → Wails emits `{"Phase","Percent"}`, `Run.jsx:129` reads
   `p.phase`/`p.percent`. Also `Percent` is per-phase while `Run.jsx` treats it as overall.
-- `Run.jsx:153` calls `GetLog()`, which exists in the builder (`logbuf.go:56`) but **not** in the
+- `Run.jsx:153` calls `GetLog()`, which exists in Peacock GUI (`logbuf.go:56`) but **not** in the
   installer binary.
 Fix the api.js resolution (stop sharing via symlink, or make the shared components take their API
 as props/context), add JSON tags, add a log buffer + `GetLog` binding to the installer.
@@ -56,7 +56,7 @@ Name the kernel `/boot/vmlinuz-*`: `bootloader.go:143` hard-fails on a rootfs wh
 `vmlinuz` (Arch style), and `grub-mkconfig`'s `10_linux` scans for that pattern too — **verify this
 in the target chroot early**, it is the most likely silent failure.
 Publish so `ftr info device-pc-x86_64` resolves (the install gate aborts loudly otherwise).
-*Rejected:* per-flavor `apt install linux-image-amd64` stages. *Legacy not to copy:* the builder's
+*Rejected:* per-flavor `apt install linux-image-amd64` stages. *Legacy not to copy:* the old build's
 `qemu-x86_64` path pacman-installs `linux`+`mkinitcpio` into the **flavor** and boots
 `/flavors/arch/boot/vmlinuz-linux` — predates the kernel-ownership rule.
 
@@ -69,7 +69,7 @@ The live tree must satisfy what the installer already assumes:
   targets, and `root_check.go:56` refuses to start without `/run/live`.
 - autologin to a **root** session (the installer refuses non-root) + an XDG autostart entry.
 **`peacock-installer` has no build path today** — no Makefile, no `wails build` invocation anywhere.
-Phase 2 must add one (mirror `cmd/peacock-builder/Makefile`) and stage the binary into the live root.
+Phase 2 must add one (mirror `cmd/peacock-gui/Makefile`) and stage the binary into the live root.
 Deliberately a plain flavor rootfs, **not** a Peacock base+flavor guest: `peacock-init` expects a
 read-write `LABEL=ROOT`, and a read-only ISO root is outside its model.
 
@@ -116,7 +116,7 @@ Deferred by the user until the ISO is solid. Scope to settle then, not now:
 
 ## Critical files
 - `Peacock/cmd/peacock-installer/` (frontend wiring, `wails.json`, new Makefile) +
-  `Peacock/cmd/peacock-builder/frontend/src/{InstallFlow,Run}.jsx` — Phase 0 + the Flavor step
+  `Peacock/cmd/peacock-gui/frontend/src/{InstallFlow,Run}.jsx` — Phase 0 + the Flavor step
 - `peacock-ports/device/pc-x86_64/` + a `linux-pc-x86_64` (and `grub-x86_64`) port — Phase 1
 - `Peacock/internal/builder/image_chroot.go` (`installImageTools`) + `internal/host/probe.go` — Phase 3
 - `Peacock/internal/pipeline/image.go` (+ new `iso.go`) and `Peacock/cmd/peacock/` — Phase 3

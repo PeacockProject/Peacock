@@ -1,5 +1,5 @@
 // Package guidto holds the JSON-shaped DTO types shared by the Wails
-// GUI binaries (peacock-builder, peacock-installer). The per-binary
+// GUI binaries (peacock-gui, peacock-installer). The per-binary
 // RunDoctor logic stays in each binary — only the wire shapes the React
 // side consumes live here, so the two doctor screens render identically.
 package guidto

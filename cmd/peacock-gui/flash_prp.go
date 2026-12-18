@@ -320,9 +320,9 @@ func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.
 	emitPhase := s.emitPhase
 	fail := s.fail
 
-	logf(fmt.Sprintf("[peacock-builder] MinKernel flash %s (%s)", dev.Name, dev.Port))
+	logf(fmt.Sprintf("[peacock-gui] MinKernel flash %s (%s)", dev.Name, dev.Port))
 	if s.logPath != "" {
-		logf("[peacock-builder] log: " + s.logPath)
+		logf("[peacock-gui] log: " + s.logPath)
 	}
 	emitPhase("download", 1, "Preparing flash tools")
 	a.setMinkernelPending(dev.Port)
@@ -483,9 +483,9 @@ func (a *App) runFlashPRP(ctx context.Context, taskID string, dev catalog.Device
 		defer a.setMinkernelPending("")
 	}
 
-	logf(fmt.Sprintf("[peacock-builder] PRP flash %s (%s) via %s", dev.Name, dev.Port, method))
+	logf(fmt.Sprintf("[peacock-gui] PRP flash %s (%s) via %s", dev.Name, dev.Port, method))
 	if s.logPath != "" {
-		logf("[peacock-builder] log: " + s.logPath)
+		logf("[peacock-gui] log: " + s.logPath)
 	}
 	emitPhase("download", 1, "Preparing flash tools")
 

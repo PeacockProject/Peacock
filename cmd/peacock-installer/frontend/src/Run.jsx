@@ -1,1 +1,1 @@
-../../../peacock-builder/frontend/src/Run.jsx
+../../../peacock-gui/frontend/src/Run.jsx

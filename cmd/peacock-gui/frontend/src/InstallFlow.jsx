@@ -5,9 +5,9 @@
  * installer shows no strip.
  *
  * THE `api` PROP IS WHAT MAKES THIS REAL. This file lives in the
- * builder's tree and is symlinked into the installer, so it must NOT
+ * GUI's tree and is symlinked into the installer, so it must NOT
  * import an api module directly: a bare `./api.js` import always resolves
- * to the BUILDER's api (which has no ListDisks/StartInstall) no matter who
+ * to the GUI's api (which has no ListDisks/StartInstall) no matter who
  * mounts it. So the API is injected instead:
  *   - installer passes its real bindings  -> real disks, real install
  *   - no api prop                         -> mock disks, simulated run
@@ -29,7 +29,7 @@ const KEYBOARDS = [
   { id: "de", name: "German", m: "QWERTZ" }, { id: "fr", name: "French", m: "AZERTY" },
   { id: "nl", name: "Dutch", m: "QWERTY" }, { id: "es", name: "Spanish", m: "QWERTY" },
 ];
-// Mock disks: used ONLY when no api is injected (the builder's preview, or a
+// Mock disks: used ONLY when no api is injected (the GUI's preview, or a
 // plain `npm run dev`). The installer replaces these with ListDisks() output.
 const DISKS = [
   { name: "Internal eMMC", node: "mmcblk0", meta: "samsung-jflte", cap: "16 GB" },
@@ -98,7 +98,7 @@ export default function InstallFlow({ onHome, appClass, previewNote = false, api
 
   // Kick off the real install, then hand over to RunScreen, which is already
   // subscribed to the install:* Wails events this produces. Without an api we
-  // stay on the simulated script (builder preview / dev mode).
+  // stay on the simulated script (GUI preview / dev mode).
   const beginInstall = React.useCallback(async () => {
     setStartErr("");
     if (api && typeof api.StartInstall === "function") {
