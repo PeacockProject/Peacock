@@ -254,7 +254,7 @@ func (c *Client) FlavorIndex(ctx context.Context) (*FlavorIndex, error) {
 		return idx, nil
 	}
 	rel := path.Join("blueprints", c.channel, "index.toml")
-	data, _, err := c.fetchSigned(ctx, rel)
+	data, _, err := c.fetchSignedFrom(ctx, rel, c.SignedRootURL(rel))
 	if data == nil {
 		return nil, err
 	}
@@ -273,11 +273,22 @@ func (c *Client) SignedURL(rel string) string {
 	return c.baseURL + "/" + c.channel + "/" + strings.TrimLeft(rel, "/")
 }
 
+// SignedRootURL returns the public URL for a base-relative path. Documents
+// such as blueprints/<channel>/index.toml carry their own channel segment and
+// are not nested under the channel prefix.
+func (c *Client) SignedRootURL(rel string) string {
+	return c.baseURL + "/" + strings.TrimLeft(rel, "/")
+}
+
 // fetchSigned tries the network, then the verified cache. It returns the data
 // plus "network" or "cache" as the source. When both fail the error wraps the
 // network failure.
 func (c *Client) fetchSigned(ctx context.Context, rel string) ([]byte, string, error) {
-	data, sigText, err := c.fetchVerified(ctx, c.SignedURL(rel))
+	return c.fetchSignedFrom(ctx, rel, c.SignedURL(rel))
+}
+
+func (c *Client) fetchSignedFrom(ctx context.Context, rel, rawURL string) ([]byte, string, error) {
+	data, sigText, err := c.fetchVerified(ctx, rawURL)
 	if err == nil {
 		c.writeCache(rel, data, sigText)
 		return data, "network", nil

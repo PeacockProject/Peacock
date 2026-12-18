@@ -310,6 +310,47 @@ func TestClientRejectsBadSignature(t *testing.T) {
 	}
 }
 
+func TestFlavorIndexUsesRootBlueprintPath(t *testing.T) {
+	key := newTestKey(t)
+	index := []byte(`schema = 1
+
+[[flavor]]
+id = "arch"
+name = "Arch"
+
+[[flavor]]
+id = "debian"
+name = "Debian"
+`)
+	srv := serveSigned(t, key, map[string][]byte{"blueprints/edge/index.toml": index})
+	cache := t.TempDir()
+	c, err := New(Options{BaseURL: srv.URL, Channel: "edge", CacheDir: cache, PubKeyPath: key.pubPath})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	idx, err := c.FlavorIndex(context.Background())
+	if err != nil {
+		t.Fatalf("FlavorIndex: %v", err)
+	}
+	if len(idx.Flavors) != 2 || idx.Find("arch") == nil {
+		t.Fatalf("flavors = %+v", idx.Flavors)
+	}
+
+	// A fresh client must reuse the verified cache when the network is gone.
+	srv.Close()
+	c2, err := New(Options{BaseURL: srv.URL, Channel: "edge", CacheDir: cache, PubKeyPath: key.pubPath})
+	if err != nil {
+		t.Fatalf("New(cached): %v", err)
+	}
+	idx2, err := c2.FlavorIndex(context.Background())
+	if err != nil {
+		t.Fatalf("FlavorIndex(cached): %v", err)
+	}
+	if len(idx2.Flavors) != 2 {
+		t.Fatalf("cached flavors = %+v", idx2.Flavors)
+	}
+}
+
 func TestImageIndexResolveAndEnsure(t *testing.T) {
 	key := newTestKey(t)
 	imgBytes := []byte("fake recovery image payload")
