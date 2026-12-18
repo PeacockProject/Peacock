@@ -1,7 +1,7 @@
 /* AdbDeviceCard.jsx: authorized ADB device view.
  *
  * Checks lock state, resolves the phone against the signed genmirror
- * catalog, and either guides an unlock or starts the verified PRP flash.
+ * catalog, and either guides an unlock or starts the verified flash flow.
  * Compatibility comes from the catalog passed down by DeviceHub; unlock and
  * flash state come from the watcher. */
 import React from "react";
@@ -10,6 +10,13 @@ import { ConfirmModal } from "./Dialogs.jsx";
 import { unlockGuideFor } from "./adbWalkthroughs.js";
 import { findCatalogDevice, DOCS_URL } from "./catalogMatch.js";
 import InlineText from "./InlineText.jsx";
+import {
+  catalogUsesMinkernel,
+  canOfferMinkernelFlash,
+  canOfferPrpFlash,
+  flashWorkflowTitle,
+  flashWorkingFor,
+} from "./flashFlow.js";
 
 export default function AdbDeviceCard({
   device,
@@ -20,6 +27,8 @@ export default function AdbDeviceCard({
   onRecheck,
   onFlash,
   onFlashMinkernel,
+  flash,
+  minkernelFlashed,
 }) {
   const st = device || {};
   const dev = findCatalogDevice(st, catalogDevices);
@@ -32,9 +41,27 @@ export default function AdbDeviceCard({
   const unlocked = unlock === "unlocked";
   const guide = unlockGuideFor({ manufacturer: st.manufacturer, model: st.model });
   const method = String((dev && dev.flashMethod) || "").toLowerCase();
-  const isMinkernel = !!(dev && dev.bootloader && String(dev.bootloader.kind || "").toLowerCase() === "minkernel");
+  const catalogMinkernel = catalogUsesMinkernel(dev);
+  const minkernelMode = false;
+  const port = String((dev && dev.port) || st.matchedPort || "").trim();
+  const flashWorking = flashWorkingFor(flash, { port });
+  const offerMinkernel = canOfferMinkernelFlash({
+    catalogMinkernel,
+    minkernelMode,
+    minkernelFlashed: !!minkernelFlashed,
+    flashWorking,
+  });
+  const offerPrp = canOfferPrpFlash({ catalogMinkernel, minkernelMode, flashWorking });
+  const alreadyFlashed = !!(catalogMinkernel && minkernelFlashed);
+  const alreadyFlashedWaiting = alreadyFlashed && !flashWorking;
+  const confirmMinkernel = catalogMinkernel && !alreadyFlashed;
+  const workingDone = !!(flashWorking && flash && flash.done);
 
   const [confirmOpen, setConfirmOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (flashWorking) setConfirmOpen(false);
+  }, [flashWorking]);
 
   const recheck = () => {
     if (onRecheck) onRecheck();
@@ -122,12 +149,25 @@ export default function AdbDeviceCard({
 
   const doFlash = () => {
     setConfirmOpen(false);
-    if (isMinkernel) {
-      if (onFlashMinkernel) onFlashMinkernel();
+    if (flashWorking) return;
+    if (catalogMinkernel) {
+      if (offerMinkernel && onFlashMinkernel) onFlashMinkernel();
       return;
     }
-    if (onFlash) onFlash(method);
+    if (offerPrp && onFlash) onFlash(method);
   };
+
+  const statusProse = flashWorking
+    ? (workingDone
+      ? "The flash finished. Keep the phone connected while it restarts."
+      : ((flash && flash.message) || "Flash in progress."))
+    : locked
+      ? (catalogMinkernel
+        ? "To flash MinKernel on this phone, unlock the bootloader first."
+        : "To install PRP recovery on this phone, unlock the bootloader first.")
+      : (catalogMinkernel
+        ? (alreadyFlashedWaiting ? "MinKernel is already flashed on this phone." : "Ready to flash MinKernel.")
+        : "Ready to install PRP recovery.");
 
   return (
     <section className="section">
@@ -139,17 +179,22 @@ export default function AdbDeviceCard({
             {locked && <span className="badge warn">Bootloader locked</span>}
             {unlocked && <span className="badge ok">Bootloader unlocked</span>}
           </div>
-          <p className="prose">
-            {locked
-              ? (isMinkernel
-                ? "To flash MinKernel on this phone, unlock the bootloader first."
-                : "To install PRP recovery on this phone, unlock the bootloader first.")
-              : (isMinkernel ? "Ready to flash MinKernel." : "Ready to install PRP recovery.")}
-          </p>
+          <p className="prose">{statusProse}</p>
         </div>
       </div>
 
-      {locked ? (
+      {flashWorking ? (
+        <div className="wait-box">
+          <h3 className="sub-title">
+            {workingDone ? flashWorkflowTitle(flash) : ((flash && flash.message) || flashWorkflowTitle(flash))}
+          </h3>
+          <p className="prose">
+            {workingDone
+              ? "The flash finished. Keep the phone connected while it restarts."
+              : "Peacock is running the flash on this phone. Keep the USB cable connected; progress and the flash log are shown above."}
+          </p>
+        </div>
+      ) : locked ? (
         <div className="split">
           <div>
             <h3 className="sub-title">{guide.title}</h3>
@@ -178,10 +223,16 @@ export default function AdbDeviceCard({
       ) : (
         <div className="split">
           <div>
-            <h3 className="sub-title">{isMinkernel ? "Flash MinKernel" : "Install PRP recovery"}</h3>
+            <h3 className="sub-title">
+              {catalogMinkernel
+                ? (alreadyFlashed ? "MinKernel already flashed" : "Flash MinKernel")
+                : "Install PRP recovery"}
+            </h3>
             <p className="prose">
-              {isMinkernel
-                ? `Peacock downloads the signed MinKernel image for ${dev.name}, verifies it, flashes it to the boot partition, and restarts the phone into MinKernel.`
+              {catalogMinkernel
+                ? (alreadyFlashed
+                  ? "MinKernel was already flashed on this phone. Keep the phone connected so Peacock can continue with PRP recovery."
+                  : `Peacock downloads the signed MinKernel image for ${dev.name}, flashes it to the boot partition, restarts the phone into MinKernel, then downloads and flashes PRP recovery and restarts it into PRP recovery.`)
                 : `Peacock downloads the signed PRP recovery image for ${dev.name}, verifies it, and installs it. The phone then restarts into PRP recovery.`}
             </p>
             <ul className="notes">
@@ -190,42 +241,62 @@ export default function AdbDeviceCard({
                   Peacock will check the bootloader lock again before writing anything.
                 </li>
               )}
-              {isMinkernel && (
+              {catalogMinkernel && !alreadyFlashed && (
                 <li>
-                  After MinKernel starts, the next step installs PRP recovery from MinKernel.
+                  Peacock continues automatically after the MinKernel restart and installs PRP recovery
+                  next. Keep the phone connected the whole time.
                 </li>
+              )}
+              {catalogMinkernel && alreadyFlashed && (
+                <li>MinKernel doesn&apos;t need to be flashed again.</li>
               )}
               <li>Keep the phone connected and powered on until the install finishes.</li>
             </ul>
           </div>
           <aside className="side-box">
-            <Btn variant="primary" onClick={() => setConfirmOpen(true)}>
-              {isMinkernel ? "Flash MinKernel" : "Install PRP recovery"}
-            </Btn>
+            {catalogMinkernel ? (
+              offerMinkernel ? (
+                <Btn variant="primary" onClick={() => setConfirmOpen(true)}>
+                  Flash MinKernel
+                </Btn>
+              ) : (
+                <p className="fineprint">
+                  {alreadyFlashed
+                    ? "Connect the phone in MinKernel fastboot so Peacock can continue with PRP recovery."
+                    : "Keep the phone connected and wait for Peacock to finish the current step."}
+                </p>
+              )
+            ) : offerPrp ? (
+              <Btn variant="primary" onClick={() => setConfirmOpen(true)}>
+                Install PRP recovery
+              </Btn>
+            ) : (
+              <p className="fineprint">Keep the phone connected and wait for Peacock to finish the current step.</p>
+            )}
           </aside>
         </div>
       )}
 
       <ConfirmModal
-        open={confirmOpen}
-        tag={isMinkernel ? "Flash MinKernel" : "Install PRP recovery"}
-        title={isMinkernel
+        open={confirmOpen && (confirmMinkernel ? offerMinkernel : offerPrp)}
+        tag={confirmMinkernel ? "Flash MinKernel" : "Install PRP recovery"}
+        title={confirmMinkernel
           ? `Flash MinKernel on ${st.model || dev.name || "this phone"}?`
           : `Install PRP recovery on ${st.model || dev.name || "this phone"}?`}
-        confirmLabel={isMinkernel ? "Flash MinKernel" : "Install recovery"}
+        confirmLabel={confirmMinkernel ? "Flash MinKernel" : "Install recovery"}
         onConfirm={doFlash}
         onCancel={() => setConfirmOpen(false)}
       >
-        {isMinkernel ? (
+        {confirmMinkernel ? (
           <>
             <p className="modal-body">
               Peacock will download and verify the signed MinKernel image for{" "}
               <strong>{dev.name}</strong> and flash it to the phone&apos;s boot partition.
             </p>
             <p className="modal-body">
-              The phone will restart into MinKernel. Keep the USB cable connected while it
-              restarts, then install PRP recovery from MinKernel. If the download or signature
-              check fails, nothing is written.
+              The phone will restart into MinKernel. Peacock then flashes PRP recovery and restarts
+              the phone into PRP recovery automatically. Keep the USB cable connected the whole time.
+              If the download or signature check fails, nothing is written.
             </p>
           </>
         ) : (

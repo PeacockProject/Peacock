@@ -28,9 +28,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
+	"time"
 
 	"peacock/internal/catalog"
 	"peacock/internal/minkernel"
+	"peacock/internal/procgroup"
 	"peacock/internal/runner"
 )
 
@@ -67,6 +70,37 @@ type toolRunner interface {
 	Run(ctx context.Context, tool string, args ...string) (stdout, stderr []byte, err error)
 }
 
+const (
+	fastbootProbeTimeout  = 5 * time.Second
+	fastbootWriteTimeout  = 2 * time.Minute
+	fastbootRebootTimeout = 15 * time.Second
+)
+
+// withDefaultTimeout bounds a fastboot operation when the caller did not set a
+// shorter deadline. A vanished USB device otherwise leaves fastboot waiting
+// forever and wedges whichever goroutine (watcher or flash task) issued it.
+func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+// configureCmdCancel puts the command in its own process group and kills the
+// whole group on context cancellation. `sudo chroot ... fastboot` leaves the
+// real fastboot child alive if only sudo is killed, holding the USB device.
+// procgroup escalates via sudo because the child runs as root.
+func configureCmdCancel(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return procgroup.KillGroup(cmd.Process.Pid)
+	}
+	cmd.WaitDelay = 2 * time.Second
+}
+
 type chrootToolRunner struct {
 	root string
 }
@@ -74,6 +108,7 @@ type chrootToolRunner struct {
 func (r *chrootToolRunner) Run(ctx context.Context, tool string, args ...string) ([]byte, []byte, error) {
 	argv := append([]string{"chroot", r.root, "/usr/bin/" + tool}, args...)
 	cmd := exec.CommandContext(ctx, "sudo", argv...)
+	configureCmdCancel(cmd)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
@@ -83,6 +118,8 @@ func (r *chrootToolRunner) Run(ctx context.Context, tool string, args ...string)
 
 // FastbootDevices lists fastboot serials inside the flash chroot.
 func FastbootDevices(ctx context.Context, root string) ([]string, error) {
+	ctx, cancel := withDefaultTimeout(ctx, fastbootProbeTimeout)
+	defer cancel()
 	cleanup, err := mountUSB(root)
 	if err != nil {
 		return nil, err
@@ -111,6 +148,8 @@ func parseFastbootDevices(out []byte) []string {
 // fastboot prints getvar results to stderr and historically exits non-zero
 // even on success, so output with a non-zero status is still returned.
 func FastbootGetVar(ctx context.Context, root, serial, key string) (string, error) {
+	ctx, cancel := withDefaultTimeout(ctx, fastbootProbeTimeout)
+	defer cancel()
 	cleanup, err := mountUSB(root)
 	if err != nil {
 		return "", err
@@ -135,6 +174,8 @@ func fastbootGetVar(ctx context.Context, r toolRunner, serial, key string) (stri
 
 // FastbootFlash flashes one partition inside the flash chroot.
 func FastbootFlash(ctx context.Context, root, serial, partition, image string) error {
+	ctx, cancel := withDefaultTimeout(ctx, fastbootWriteTimeout)
+	defer cancel()
 	cleanup, err := mountUSB(root)
 	if err != nil {
 		return err
@@ -155,6 +196,8 @@ func fastbootFlash(ctx context.Context, r toolRunner, serial, partition, image s
 
 // FastbootSetActive sets the active slot.
 func FastbootSetActive(ctx context.Context, root, serial, slot string) error {
+	ctx, cancel := withDefaultTimeout(ctx, fastbootRebootTimeout)
+	defer cancel()
 	cleanup, err := mountUSB(root)
 	if err != nil {
 		return err
@@ -178,6 +221,8 @@ func fastbootSetActive(ctx context.Context, r toolRunner, serial, slot string) e
 // device whose bootloader ignores `reboot recovery` falls back to a plain
 // reboot and reports it in the log.
 func FastbootReboot(ctx context.Context, root, serial, target string, logf func(string)) error {
+	ctx, cancel := withDefaultTimeout(ctx, fastbootRebootTimeout)
+	defer cancel()
 	cleanup, err := mountUSB(root)
 	if err != nil {
 		return err
@@ -379,14 +424,14 @@ func (e *recipeExec) flashMinkernelBoot() error {
 	}
 	e.phase("bootloader", 10, "Checking current boot mode")
 	if minkernel.IsSerial(e.serial) {
-		return errors.New("MinKernel is already running on this phone; install PRP recovery instead")
+		return errors.New("MinKernel is already running on this phone; continue with PRP recovery")
 	}
 	if out, err := fastbootGetVar(e.ctx, e.r, e.serial, "product"); err != nil {
 		e.log("warning: fastboot getvar product: " + err.Error())
 	} else {
 		product := minkernel.ParseFastbootProduct(out)
 		if minkernel.IsProduct(product) {
-			return errors.New("MinKernel is already running on this phone; install PRP recovery instead")
+			return errors.New("MinKernel is already running on this phone; continue with PRP recovery")
 		}
 	}
 	e.phase("bootloader", 20, "Flashing MinKernel")
@@ -415,7 +460,7 @@ func (e *recipeExec) flashMinkernelPRP() error {
 	isMinkernel := minkernel.IsProduct(product) || minkernel.IsSerial(e.serial)
 	if !isMinkernel {
 		e.log(strings.TrimSpace(out))
-		return fmt.Errorf("fastboot product %q is not MinKernel; flash MinKernel first and retry from MinKernel fastboot", product)
+		return fmt.Errorf("fastboot product %q is not MinKernel; let the phone restart into MinKernel fastboot and retry", product)
 	}
 	if product == "" {
 		product = minkernel.CanonicalProduct

@@ -58,7 +58,9 @@ func (a *App) initDeviceServices() {
 	w.Catalog = a.currentCatalog
 	w.PRPDetails = a.prpDetailsForWatcher
 	w.MinkernelHint = a.minkernelHintForWatcher
+	w.SkipFastboot = a.flashBusy
 	w.OnState = a.onDeviceState
+	w.ProbeTimeout = 2 * time.Second
 	w.Interval = time.Second
 	w.Debounce = 700 * time.Millisecond
 

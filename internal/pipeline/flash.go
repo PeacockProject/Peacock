@@ -12,11 +12,13 @@ package pipeline
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"peacock/internal/adb"
 	"peacock/internal/builder"
@@ -158,12 +160,22 @@ func mountUSB(root string) (func(), error) {
 	return func() { _ = runner.RunCmd(exec.Command("sudo", "umount", "-l", usbTarget)) }, nil
 }
 
+const flashDetectTimeout = 10 * time.Second
+
 // FlashDetect lists devices visible to the given tool inside the flash chroot.
 // tool is "fastboot" or "heimdall". For fastboot it returns the device
 // serials; for heimdall (which has no serial concept in detect) it returns a
 // single "download-mode" sentinel when a device is present. An empty slice
 // means nothing is connected (not an error).
-func FlashDetect(root, tool string) ([]string, error) {
+func FlashDetect(ctx context.Context, root, tool string) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := withDefaultTimeout(ctx, flashDetectTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cleanup, err := mountUSB(root)
 	if err != nil {
 		return nil, err
@@ -175,20 +187,28 @@ func FlashDetect(root, tool string) ([]string, error) {
 		// `heimdall detect` exits 0 and prints "Device detected" when a phone
 		// is in Download Mode, non-zero otherwise. Absolute path: the chroot
 		// exec doesn't resolve /usr/bin via PATH under sudo.
-		cmd := exec.Command("sudo", "chroot", root, "/usr/bin/heimdall", "detect")
+		cmd := exec.CommandContext(ctx, "sudo", "chroot", root, "/usr/bin/heimdall", "detect")
+		configureCmdCancel(cmd)
 		cmd.Stdout = &out
 		cmd.Stderr = &out
 		_ = cmd.Run()
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("heimdall detect: %w", err)
+		}
 		if strings.Contains(out.String(), "Device detected") {
 			return []string{"download-mode"}, nil
 		}
 		return nil, nil
 	}
 
-	cmd := exec.Command("sudo", "chroot", root, "/usr/bin/fastboot", "devices")
+	cmd := exec.CommandContext(ctx, "sudo", "chroot", root, "/usr/bin/fastboot", "devices")
+	configureCmdCancel(cmd)
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("fastboot devices: %w (%s)", cerr, strings.TrimSpace(out.String()))
+		}
 		runner.Logf("flash: fastboot devices failed: %v (%s)\n", err, strings.TrimSpace(out.String()))
 		return nil, fmt.Errorf("fastboot devices: %w (%s)", err, strings.TrimSpace(out.String()))
 	}

@@ -125,6 +125,13 @@ type Watcher struct {
 	Debounce      time.Duration
 	OnState       func(DeviceState)
 
+	// ProbeTimeout bounds each individual probe call (default 2s) so one
+	// wedged transport command cannot stall watcher updates across reboots.
+	ProbeTimeout time.Duration
+	// SkipFastboot lets the app hand the fastboot transport to an active
+	// flash task instead of racing it with watcher probes.
+	SkipFastboot func() bool
+
 	nowFn func() time.Time
 
 	mu           sync.Mutex
@@ -224,9 +231,13 @@ func (w *Watcher) LastState() DeviceState {
 // ProbeOnce performs a single raw probe pass without debouncing.
 func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 	var errs []string
+	timeout := w.ProbeTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
 
 	if w.PRP != nil {
-		info, err := w.PRP.Probe(ctx)
+		info, err := runProbeCall(ctx, timeout, w.PRP.Probe)
 		if err == nil && info != nil {
 			if info.Address == "" {
 				info.Address = "172.16.42.1:22"
@@ -253,7 +264,7 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 	}
 
 	if w.ADB != nil {
-		devs, err := w.ADB.Devices(ctx)
+		devs, err := runProbeCall(ctx, timeout, w.ADB.Devices)
 		if err != nil {
 			errs = append(errs, "adb: "+err.Error())
 		} else {
@@ -266,7 +277,9 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 					Serial: d.Serial,
 					Unlock: UnlockUnknown,
 				}
-				props, perr := w.ADB.Props(ctx, d.Serial)
+				props, perr := runProbeCall(ctx, timeout, func(c context.Context) (map[string]string, error) {
+					return w.ADB.Props(c, d.Serial)
+				})
 				if perr != nil {
 					st.Error = "adb props: " + perr.Error()
 					props = nil
@@ -305,26 +318,40 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 		}
 	}
 
-	if w.Fastboot != nil {
-		serials, err := w.Fastboot.Devices(ctx)
+	skipFastboot := w.SkipFastboot != nil && w.SkipFastboot()
+	if w.Fastboot != nil && !skipFastboot {
+		serials, err := runProbeCall(ctx, timeout, w.Fastboot.Devices)
 		if err != nil {
 			errs = append(errs, "fastboot: "+err.Error())
 		} else if len(serials) > 0 {
 			serial := serials[0]
 			fb := &FastbootInfo{Serial: serial, Unlocked: UnlockUnknown}
-			if out, gerr := w.Fastboot.GetVar(ctx, serial, "product"); gerr == nil {
+			out, gerr := runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
+				return w.Fastboot.GetVar(c, serial, "product")
+			})
+			if gerr == nil {
 				fb.Product = ParseFastbootValue(out, "product")
 				if fb.Product == "" {
 					fb.Product = minkernel.ParseFastbootProduct(out)
 				}
 			}
-			if out, gerr := w.Fastboot.GetVar(ctx, serial, "unlocked"); gerr == nil {
-				fb.Unlocked = ParseFastbootUnlocked(out)
-			}
-			if out, gerr := w.Fastboot.GetVar(ctx, serial, "current-slot"); gerr == nil {
-				fb.CurrentSlot = ParseFastbootValue(out, "current-slot")
-			}
 			fb.Minkernel = minkernel.IsProduct(fb.Product) || minkernel.IsSerial(serial)
+			// MinKernel fastboot can leave unsupported getvar keys hanging
+			// until timeout; product is all the hub needs to identify it.
+			if !fb.Minkernel {
+				out, gerr = runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
+					return w.Fastboot.GetVar(c, serial, "unlocked")
+				})
+				if gerr == nil {
+					fb.Unlocked = ParseFastbootUnlocked(out)
+				}
+				out, gerr = runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
+					return w.Fastboot.GetVar(c, serial, "current-slot")
+				})
+				if gerr == nil {
+					fb.CurrentSlot = ParseFastbootValue(out, "current-slot")
+				}
+			}
 			st := DeviceState{
 				State:    StateFastboot,
 				Serial:   serial,
@@ -338,7 +365,7 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 	}
 
 	if w.MTP != nil {
-		info, err := w.MTP.Probe(ctx)
+		info, err := runProbeCall(ctx, timeout, w.MTP.Probe)
 		if err != nil {
 			errs = append(errs, "mtp: "+err.Error())
 		} else if info != nil {
@@ -360,6 +387,35 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 		st.Error = strings.Join(errs, "; ")
 	}
 	return st
+}
+
+// runProbeCall enforces a hard wall-clock bound even if a probe backend
+// ignores context cancellation (for example a stuck subprocess).
+func runProbeCall[T any](ctx context.Context, timeout time.Duration, fn func(context.Context) (T, error)) (T, error) {
+	var zero T
+	if timeout <= 0 {
+		return fn(ctx)
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	type result struct {
+		v   T
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		v, err := fn(cctx)
+		ch <- result{v: v, err: err}
+	}()
+	select {
+	case r := <-ch:
+		return r.v, r.err
+	case <-cctx.Done():
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		return zero, fmt.Errorf("probe timed out after %s", timeout)
+	}
 }
 
 func mergePRPDetails(dst, src *PRPInfo) {

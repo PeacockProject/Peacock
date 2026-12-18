@@ -23,6 +23,7 @@ import PrpDashboard from "./PrpDashboard.jsx";
 import FlashPanel from "./FlashPanel.jsx";
 import { findCatalogDevice } from "./catalogMatch.js";
 import { errText } from "./util.js";
+import { catalogUsesMinkernel } from "./flashFlow.js";
 
 const EMPTY_FLASH = {
   taskId: "",
@@ -80,6 +81,7 @@ export default function DeviceHub({ appClass }) {
   const [catalogLoaded, setCatalogLoaded] = React.useState(false);
   const [catalogBusy, setCatalogBusy] = React.useState(false);
   const [flash, setFlash] = React.useState(EMPTY_FLASH);
+  const [minkernelFlashedPorts, setMinkernelFlashedPorts] = React.useState({});
 
   const aliveRef = React.useRef(true);
   const deviceRef = React.useRef(null);
@@ -119,6 +121,16 @@ export default function DeviceHub({ appClass }) {
     await loadCatalog();
     if (aliveRef.current) setCatalogBusy(false);
   }, [catalogBusy, loadCatalog]);
+
+  const markMinkernelFlashedPort = React.useCallback((port) => {
+    const p = String(port || "").trim().toLowerCase();
+    if (!p) return;
+    const catDev = (catalogDevicesRef.current || []).find(
+      (d) => String((d && d.port) || "").trim().toLowerCase() === p
+    );
+    if (!catalogUsesMinkernel(catDev)) return;
+    setMinkernelFlashedPorts((prev) => (prev[p] ? prev : { ...prev, [p]: true }));
+  }, []);
 
   const startFlashStage = async (stage, method) => {
     const dev = deviceRef.current || {};
@@ -178,10 +190,10 @@ export default function DeviceHub({ appClass }) {
     const last = lastFlashRef.current;
     const dev = deviceRef.current || {};
     const catDev = findCatalogDevice(dev, catalogDevicesRef.current);
-    const port = (last && last.port) || (flash && flash.port) || (catDev && catDev.port) || "";
-    const method = (last && last.method) || (flash && flash.method) || "";
-    const stage = (last && last.stage) || (flash && flash.stage) || "prp";
-    if (port) startFlashStage(stage, method);
+    const port = (flash && flash.port) || (last && last.port) || (catDev && catDev.port) || "";
+    const method = (flash && flash.method) || (last && last.method) || "";
+    const stage = (flash && flash.stage) || (last && last.stage) || "prp";
+    if (port) startFlashStage(stage === "minkernel" ? "minkernel" : "prp", method);
     else setFlash({ ...EMPTY_FLASH });
   };
 
@@ -208,18 +220,26 @@ export default function DeviceHub({ appClass }) {
 
     offs.push(onJSON("flash:phase", (p) => {
       if (!aliveRef.current || !p || typeof p !== "object") return;
-      setFlash((prev) => ({
-        ...prev,
-        phase: p.phase || prev.phase,
-        percent: typeof p.percent === "number" ? p.percent : prev.percent,
-        message: p.message || prev.message,
-        unlock: p.unlock || prev.unlock,
-        manufacturer: p.manufacturer || prev.manufacturer,
-        model: p.model || prev.model,
-        codename: p.codename || prev.codename,
-        port: p.port || prev.port,
-        active: prev.done || prev.error ? prev.active : true,
-      }));
+      const last = lastFlashRef.current || {};
+      const phasePort = p.port || last.port || "";
+      if (p.stage === "prp") markMinkernelFlashedPort(phasePort);
+      setFlash((prev) => {
+        const stage = p.stage || prev.stage;
+        const stageChanged = !!(p.stage && p.stage !== prev.stage);
+        return {
+          ...prev,
+          stage,
+          phase: p.phase || prev.phase,
+          percent: typeof p.percent === "number" ? p.percent : (stageChanged ? 0 : prev.percent),
+          message: p.message || prev.message,
+          unlock: p.unlock || prev.unlock,
+          manufacturer: p.manufacturer || prev.manufacturer,
+          model: p.model || prev.model,
+          codename: p.codename || prev.codename,
+          port: p.port || prev.port,
+          active: prev.done || prev.error ? prev.active : true,
+        };
+      });
     }));
 
     offs.push(onText("flash:log", (text) => {
@@ -234,6 +254,9 @@ export default function DeviceHub({ appClass }) {
     offs.push(onJSON("flash:done", (p) => {
       if (!aliveRef.current || !p || typeof p !== "object") return;
       const stage = p.stage || "";
+      const last = lastFlashRef.current || {};
+      const donePort = p.port || last.port || "";
+      if (stage === "prp") markMinkernelFlashedPort(donePort);
       setFlash((prev) => {
         const resolvedStage = stage || prev.stage || "prp";
         return {
@@ -290,6 +313,8 @@ export default function DeviceHub({ appClass }) {
   const stateName = st.state || "none";
   const ui = STATE_UI[stateName] || STATE_UI.none;
   const matchedDev = findCatalogDevice(st, catalogDevices);
+  const matchedPort = String(st.matchedPort || (matchedDev && matchedDev.port) || "").trim().toLowerCase();
+  const minkernelFlashed = !!(matchedPort && minkernelFlashedPorts[matchedPort]);
 
   let title = "No phone connected";
   if (stateName === "prp") {
@@ -328,6 +353,8 @@ export default function DeviceHub({ appClass }) {
         onRecheck={refreshDevice}
         onFlash={startFlash}
         onFlashMinkernel={startMinkernelFlash}
+        flash={flash}
+        minkernelFlashed={minkernelFlashed}
       />
     );
   } else if (stateName === "fastboot") {
@@ -341,6 +368,8 @@ export default function DeviceHub({ appClass }) {
         onRecheck={refreshDevice}
         onFlash={startFlash}
         onFlashMinkernel={startMinkernelFlash}
+        flash={flash}
+        minkernelFlashed={minkernelFlashed}
       />
     );
   } else if (stateName === "prp") {

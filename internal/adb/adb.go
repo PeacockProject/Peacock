@@ -13,6 +13,10 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
+
+	"peacock/internal/procgroup"
 )
 
 // Device is one line from `adb devices -l`.
@@ -70,6 +74,14 @@ func execRun(ctx context.Context, argv []string) ([]byte, []byte, error) {
 		return nil, nil, fmt.Errorf("empty command")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return procgroup.KillGroup(cmd.Process.Pid)
+	}
+	cmd.WaitDelay = 2 * time.Second
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf

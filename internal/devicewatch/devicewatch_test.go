@@ -62,6 +62,7 @@ func (f *fakeADB) Props(ctx context.Context, serial string) (map[string]string, 
 type fakeFastboot struct {
 	serials []string
 	vars    map[string]string
+	keys    []string
 	err     error
 }
 
@@ -70,6 +71,7 @@ func (f *fakeFastboot) Devices(ctx context.Context) ([]string, error) {
 }
 
 func (f *fakeFastboot) GetVar(ctx context.Context, serial, key string) (string, error) {
+	f.keys = append(f.keys, key)
 	if v, ok := f.vars[key]; ok {
 		return v, nil
 	}
@@ -307,14 +309,15 @@ func testMinkernelCatalog(t *testing.T) *catalog.Catalog {
 }
 
 func TestProbeMinkernelFastbootBySerialCodename(t *testing.T) {
-	w := NewWatcher()
-	w.Fastboot = &fakeFastboot{
+	fb := &fakeFastboot{
 		serials: []string{"MinKernel-ginkgo"},
 		vars: map[string]string{
 			"product":  "product: MinKernel\nfinished. total time: 0.001s\n",
 			"unlocked": "unlocked: yes\n",
 		},
 	}
+	w := NewWatcher()
+	w.Fastboot = fb
 	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
 	st := w.ProbeOnce(context.Background())
 	if st.State != StateFastboot || st.Fastboot == nil || !st.Fastboot.Minkernel {
@@ -322,6 +325,9 @@ func TestProbeMinkernelFastbootBySerialCodename(t *testing.T) {
 	}
 	if st.Fastboot.Product != "MinKernel" || st.MatchedPort != "xiaomi-ginkgo" || !st.Supported {
 		t.Fatalf("matched = %q supported=%v product=%q", st.MatchedPort, st.Supported, st.Fastboot.Product)
+	}
+	if len(fb.keys) != 1 || fb.keys[0] != "product" {
+		t.Fatalf("MinKernel probe queried %v, want only product", fb.keys)
 	}
 }
 
@@ -658,5 +664,72 @@ func TestWatcherDebounceAndFlickerSuppression(t *testing.T) {
 	now = now.Add(time.Second)
 	if _, emitted := w.Step(ctx); emitted {
 		t.Fatal("stable state re-emitted")
+	}
+}
+
+type blockingPRP struct {
+	release chan struct{}
+}
+
+func (b *blockingPRP) Probe(ctx context.Context) (*PRPInfo, error) {
+	<-b.release
+	return nil, nil
+}
+
+type countingFastboot struct {
+	fakeFastboot
+	devicesCalls int
+}
+
+func (c *countingFastboot) Devices(ctx context.Context) ([]string, error) {
+	c.devicesCalls++
+	return c.fakeFastboot.Devices(ctx)
+}
+
+func TestProbeTimeoutKeepsWatcherMoving(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	w := NewWatcher()
+	w.PRP = &blockingPRP{release: release}
+	w.Fastboot = &fakeFastboot{
+		serials: []string{"FBSER"},
+		vars:    map[string]string{"product": "product: daisy"},
+	}
+	w.ProbeTimeout = 30 * time.Millisecond
+
+	start := time.Now()
+	st := w.ProbeOnce(context.Background())
+	elapsed := time.Since(start)
+	if st.State != StateFastboot || st.Fastboot == nil || st.Fastboot.Product != "daisy" {
+		t.Fatalf("state after PRP probe timeout = %+v", st)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("ProbeOnce took %v, want bounded by ProbeTimeout", elapsed)
+	}
+
+	w.Fastboot = nil
+	st = w.ProbeOnce(context.Background())
+	if st.State != StateNone || !strings.Contains(st.Error, "probe timed out after 30ms") {
+		t.Fatalf("timed-out probe state = %+v", st)
+	}
+}
+
+func TestProbeSkipFastbootHandsTransportToFlash(t *testing.T) {
+	fb := &countingFastboot{fakeFastboot: fakeFastboot{
+		serials: []string{"FBSER"},
+		vars:    map[string]string{"product": "product: daisy"},
+	}}
+	skip := true
+	w := NewWatcher()
+	w.Fastboot = fb
+	w.SkipFastboot = func() bool { return skip }
+
+	if st := w.ProbeOnce(context.Background()); st.State != StateNone || fb.devicesCalls != 0 {
+		t.Fatalf("skipped fastboot probe state = %+v devicesCalls=%d", st, fb.devicesCalls)
+	}
+	skip = false
+	if st := w.ProbeOnce(context.Background()); st.State != StateFastboot || fb.devicesCalls != 1 {
+		t.Fatalf("fastboot probe state = %+v devicesCalls=%d", st, fb.devicesCalls)
 	}
 }

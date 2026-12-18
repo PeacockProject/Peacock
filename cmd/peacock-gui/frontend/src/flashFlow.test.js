@@ -1,0 +1,141 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  actionableFlashError,
+  canOfferMinkernelFlash,
+  canOfferPrpFlash,
+  catalogUsesMinkernel,
+  flashWorkflowTitle,
+  flashWorkingFor,
+  resolveMinkernelMode,
+} from "./flashFlow.js";
+
+test("catalogUsesMinkernel only matches minkernel bootloader recipes", () => {
+  assert.equal(catalogUsesMinkernel({ bootloader: { kind: "minkernel" } }), true);
+  assert.equal(catalogUsesMinkernel({ bootloader: { kind: "MinKernel" } }), true);
+  assert.equal(catalogUsesMinkernel({ bootloader: { kind: "lk2nd" } }), false);
+  assert.equal(catalogUsesMinkernel({ bootloader: {} }), false);
+  assert.equal(catalogUsesMinkernel(null), false);
+});
+
+test("resolveMinkernelMode recognizes MinKernel fastboot identifiers", () => {
+  assert.equal(resolveMinkernelMode({ fastboot: { minkernel: true }, product: "" }), true);
+  assert.equal(resolveMinkernelMode({ fastboot: {}, product: "MinKernel" }), true);
+  assert.equal(resolveMinkernelMode({ fastboot: {}, product: "OKAYMimKermel23" }), true);
+  assert.equal(resolveMinkernelMode({ fastboot: { product: "MinKernel" } }), true);
+  assert.equal(resolveMinkernelMode({ fastboot: {}, product: "daisy" }), false);
+  assert.equal(resolveMinkernelMode({ fastboot: null, product: "" }), false);
+});
+
+test("canOfferMinkernelFlash blocks MinKernel re-flash mid-flow and after flash", () => {
+  const base = {
+    catalogMinkernel: true,
+    minkernelMode: false,
+    minkernelFlashed: false,
+    flashWorking: false,
+  };
+  assert.equal(canOfferMinkernelFlash(base), true);
+  assert.equal(canOfferMinkernelFlash({ ...base, minkernelMode: true }), false);
+  assert.equal(canOfferMinkernelFlash({ ...base, minkernelFlashed: true }), false);
+  assert.equal(canOfferMinkernelFlash({ ...base, flashWorking: true }), false);
+  assert.equal(canOfferMinkernelFlash({ ...base, catalogMinkernel: false }), false);
+});
+
+test("canOfferPrpFlash waits for MinKernel fastboot on MinKernel recipes", () => {
+  assert.equal(canOfferPrpFlash({ catalogMinkernel: true, minkernelMode: true, flashWorking: false }), true);
+  assert.equal(canOfferPrpFlash({ catalogMinkernel: true, minkernelMode: false, flashWorking: false }), false);
+  assert.equal(canOfferPrpFlash({ catalogMinkernel: true, minkernelMode: true, flashWorking: true }), false);
+  assert.equal(canOfferPrpFlash({ catalogMinkernel: false, minkernelMode: false, flashWorking: false }), true);
+  assert.equal(canOfferPrpFlash({ catalogMinkernel: false, minkernelMode: false, flashWorking: true }), false);
+});
+
+test("flashWorkingFor is scoped to the flash port", () => {
+  const active = { active: true, done: false, port: "Xiaomi-Daisy" };
+  assert.equal(flashWorkingFor(active, { port: "xiaomi-daisy" }), true);
+  assert.equal(flashWorkingFor(active, { port: "other-port" }), false);
+  assert.equal(flashWorkingFor({ active: false, done: true, port: "xiaomi-daisy" }, { port: "xiaomi-daisy" }), true);
+  assert.equal(flashWorkingFor({ active: false, done: false, error: "failed", port: "xiaomi-daisy" }, { port: "xiaomi-daisy" }), false);
+  assert.equal(flashWorkingFor(null, { port: "xiaomi-daisy" }), false);
+});
+
+test("flashWorkflowTitle reflects MinKernel wait and PRP completion", () => {
+  assert.equal(flashWorkflowTitle({ stage: "minkernel" }), "MinKernel flash in progress");
+  assert.equal(flashWorkflowTitle({ stage: "prp", phase: "wait", message: "Waiting for MinKernel" }), "Waiting for MinKernel");
+  assert.equal(flashWorkflowTitle({ stage: "prp", done: true }), "PRP recovery flashed");
+  assert.equal(flashWorkflowTitle({ stage: "minkernel", done: true }), "MinKernel flashed");
+});
+
+test("actionableFlashError gives continuous-flow guidance without MinKernel screen retries", () => {
+  const forbidden = [
+    "minikernel screen",
+    "minikernel fastboot screen",
+    "right screen",
+    "previous step",
+    "from minkernel",
+    "then flash minkernel again",
+  ];
+  const messages = [
+    "cancelled by user",
+    "a flash is already running on this phone; wait for it to finish or cancel it",
+    "MinKernel is already running on this phone; continue with PRP recovery",
+    "MinKernel is already running on this phone; install PRP recovery instead",
+    "MinKernel was already flashed on this phone; install PRP recovery instead",
+    "the phone is already in PRP recovery; install PeacockOS from the PRP dashboard",
+    "bootloader is locked; unlock it first, then retry",
+    "device has no MinKernel image in the signed catalog",
+    "phone is not in MinKernel fastboot; start Flash MinKernel for this phone in Peacock GUI so it can continue to PRP recovery",
+    "phone is not in MinKernel fastboot; keep it connected so it can restart into MinKernel, then retry",
+    "fastboot product \"daisy\" is not MinKernel; start Flash MinKernel in Peacock GUI so it can continue to PRP recovery",
+    "fastboot product \"daisy\" is not MinKernel; let the phone restart into MinKernel fastboot and retry",
+    "fastboot could not boot recovery: timeout",
+    "download PRP recovery image: no such host",
+    "flash tools unavailable: chroot missing",
+    "no Samsung device in Download Mode detected; put the phone into Download Mode and retry",
+    "device did not appear in fastboot mode after rebooting",
+    "phone did not restart in MinKernel fastboot; keep the phone connected and retry",
+    "fastboot reported a different product than this phone's signed recipe expects",
+    "fastboot device not visible",
+    "adb devices: no authorized device",
+    "something unexpected",
+  ];
+  for (const stage of ["minkernel", "prp", ""]) {
+    for (const msg of messages) {
+      const copy = actionableFlashError(msg, stage);
+      assert.ok(copy.length > 0, `empty guidance for ${msg}`);
+      const lower = copy.toLowerCase();
+      for (const bad of forbidden) {
+        assert.equal(lower.includes(bad), false, `misleading copy for ${msg}: ${copy}`);
+      }
+    }
+  }
+  assert.match(
+    actionableFlashError("phone did not restart in MinKernel fastboot; keep the phone connected and retry", "prp"),
+    /didn't come back in MinKernel/,
+  );
+  assert.match(
+    actionableFlashError("phone is not in MinKernel fastboot; start Flash MinKernel for this phone in Peacock GUI so it can continue to PRP recovery", "prp"),
+    /isn't in MinKernel fastboot yet/,
+  );
+  assert.doesNotMatch(
+    actionableFlashError("MinKernel was already flashed on this phone; install PRP recovery instead", "minkernel"),
+    /Flash MinKernel|Press Retry/,
+  );
+  assert.doesNotMatch(
+    actionableFlashError("MinKernel is already running on this phone; continue with PRP recovery", "minkernel"),
+    /A flash is already running|Press Retry/,
+  );
+  assert.match(
+    actionableFlashError("phone is not in MinKernel fastboot; keep it connected so it can restart into MinKernel, then retry", "prp"),
+    /isn't in MinKernel fastboot yet/,
+  );
+  assert.match(
+    actionableFlashError("no Samsung device in Download Mode detected; put the phone into Download Mode and retry", "prp"),
+    /Download Mode/,
+  );
+  assert.doesNotMatch(
+    actionableFlashError("no Samsung device in Download Mode detected; put the phone into Download Mode and retry", "prp"),
+    /download or verify/,
+  );
+  assert.match(actionableFlashError("something unexpected", "prp"), /press Retry/);
+});

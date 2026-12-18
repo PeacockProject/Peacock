@@ -72,8 +72,9 @@ type App struct {
 	flashProvErr string
 
 	// In-flight PRP flash recipes keyed by task id.
-	flashTaskMu sync.Mutex
-	flashTasks  map[string]context.CancelFunc
+	flashTaskMu      sync.Mutex
+	flashTasks       map[string]context.CancelFunc
+	minkernelFlashed map[string]bool // port -> MinKernel stage already written this session
 
 	// Catalog port mapping for MinKernel fastboot. MinKernel's product string
 	// does not identify the model, so the watcher combines the serial-keyed
@@ -95,10 +96,11 @@ type App struct {
 // startup once the runtime spins up.
 func NewApp() *App {
 	return &App{
-		builds:         make(map[string]context.CancelFunc),
-		flashTasks:     make(map[string]context.CancelFunc),
-		prompts:        make(map[string]chan prp.PromptAnswer),
-		minkernelHints: newMinkernelHintStore(filepath.Join(defaultWorkDir(), "minkernel-hints.json")),
+		builds:           make(map[string]context.CancelFunc),
+		flashTasks:       make(map[string]context.CancelFunc),
+		minkernelFlashed: make(map[string]bool),
+		prompts:          make(map[string]chan prp.PromptAnswer),
+		minkernelHints:   newMinkernelHintStore(filepath.Join(defaultWorkDir(), "minkernel-hints.json")),
 	}
 }
 

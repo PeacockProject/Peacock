@@ -7,11 +7,13 @@ package main
 // on top of these primitives.
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"peacock/internal/builder"
 	"peacock/internal/manifest"
@@ -96,7 +98,9 @@ func (a *App) DetectFlashDevice(deviceCode string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pipeline.FlashDetect(root, pipeline.FlashTool(method))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return pipeline.FlashDetect(ctx, root, pipeline.FlashTool(method))
 }
 
 // deviceFlashMethod reads a device.toml's flash_method (e.g. "fastboot-bootimg",

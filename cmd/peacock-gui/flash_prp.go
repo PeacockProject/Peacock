@@ -33,6 +33,7 @@ import (
 )
 
 type flashPhasePayload struct {
+	Stage        string `json:"stage,omitempty"`
 	Phase        string `json:"phase"`
 	Percent      int    `json:"percent"`
 	Message      string `json:"message,omitempty"`
@@ -103,7 +104,7 @@ func (s *flashSession) emitPhase(phase string, percent int, message string, extr
 	if percent > 100 {
 		percent = 100
 	}
-	p := flashPhasePayload{Phase: phase, Percent: percent, Message: message}
+	p := flashPhasePayload{Phase: phase, Percent: percent, Message: message, Stage: s.stage}
 	if len(extras) > 0 && extras[0] != nil {
 		extra := extras[0]
 		if extra.Unlock != "" {
@@ -147,6 +148,22 @@ func (s *flashSession) unlockRequired(unlock, manufacturer, model, codename stri
 	s.fail(errors.New("bootloader is locked; unlock it first, then retry"))
 }
 
+// flashMethodLabel turns a catalog flash_method recipe name into wording
+// that makes sense in user-visible flash progress logs.
+func flashMethodLabel(method string) string {
+	m := strings.ToLower(strings.TrimSpace(method))
+	switch {
+	case m == "fastboot-bootimg", m == "fastboot":
+		return "fastboot"
+	case m == "adb-dd":
+		return "ADB"
+	case strings.HasPrefix(m, "heimdall"):
+		return "Download Mode"
+	default:
+		return method
+	}
+}
+
 type flashDonePayload struct {
 	TaskID  string `json:"taskId"`
 	Port    string `json:"port"`
@@ -172,14 +189,56 @@ func (s *flashSession) emitDone(method, imagePath, version, sha256 string) {
 	s.app.emit("flash:done", string(payload))
 }
 
-// StartFlashMinkernel starts stage 1 for a MinKernel device: flash the signed
-// mk/<port> image to the catalog boot partition, reboot normally, and wait for
-// the phone to enumerate in MinKernel fastboot. It returns a task id
-// immediately; progress arrives via flash:* events. Wails-bound.
+// flashBusy reports whether a flash task currently owns the USB flasher.
+func (a *App) flashBusy() bool {
+	a.flashTaskMu.Lock()
+	defer a.flashTaskMu.Unlock()
+	return len(a.flashTasks) > 0
+}
+
+func (a *App) markMinkernelFlashed(port string) {
+	if strings.TrimSpace(port) == "" {
+		return
+	}
+	a.flashTaskMu.Lock()
+	if a.minkernelFlashed == nil {
+		a.minkernelFlashed = make(map[string]bool)
+	}
+	a.minkernelFlashed[port] = true
+	a.flashTaskMu.Unlock()
+}
+
+func (a *App) minkernelAlreadyFlashed(port string) bool {
+	a.flashTaskMu.Lock()
+	defer a.flashTaskMu.Unlock()
+	return a.minkernelFlashed[port]
+}
+
+// reserveFlashTask registers a task id unless another flash is already in
+// flight. It returns the busy error when a task is active.
+func (a *App) reserveFlashTask(id string, cancel context.CancelFunc) error {
+	a.flashTaskMu.Lock()
+	defer a.flashTaskMu.Unlock()
+	if len(a.flashTasks) > 0 {
+		cancel()
+		return errors.New("a flash is already running on this phone; wait for it to finish or cancel it")
+	}
+	a.flashTasks[id] = cancel
+	return nil
+}
+
+// StartFlashMinkernel starts the continuous MinKernel workflow: flash the
+// signed mk/<port> image to the catalog boot partition, reboot into MinKernel,
+// keep it in MinKernel fastboot while preparing PRP recovery, flash PRP from
+// MinKernel fastboot, and boot PRP recovery. It returns a task id immediately;
+// progress arrives via flash:* events. Wails-bound.
 func (a *App) StartFlashMinkernel(port string) (string, error) {
 	port = strings.TrimSpace(port)
 	if port == "" {
 		return "", errors.New("port is required")
+	}
+	if a.flashBusy() {
+		return "", errors.New("a flash is already running on this phone; wait for it to finish or cancel it")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	cat, err := a.ensureCatalog(ctx)
@@ -201,7 +260,15 @@ func (a *App) StartFlashMinkernel(port string) (string, error) {
 	if strings.TrimSpace(dev.Flash.BootPartition) == "" {
 		return "", fmt.Errorf("device %s has no boot_partition in the signed catalog", port)
 	}
-	if st := a.GetDeviceState(); st.State == devicewatch.StateFastboot && st.Fastboot != nil && st.Fastboot.Minkernel {
+	if a.minkernelAlreadyFlashed(port) {
+		return "", errors.New("MinKernel was already flashed on this phone; install PRP recovery instead")
+	}
+	st := a.GetDeviceState()
+	if st.State == devicewatch.StatePRP {
+		return "", errors.New("the phone is already in PRP recovery; install PeacockOS from the PRP dashboard")
+	}
+	if st.State == devicewatch.StateFastboot && st.Fastboot != nil &&
+		(st.Fastboot.Minkernel || minkernel.IsProduct(st.Fastboot.Product) || minkernel.IsSerial(st.Fastboot.Serial)) {
 		return "", errors.New("MinKernel is already running on this phone; install PRP recovery instead")
 	}
 
@@ -210,9 +277,16 @@ func (a *App) StartFlashMinkernel(port string) (string, error) {
 		return "", err
 	}
 	taskCtx, cancelTask := context.WithCancel(context.Background())
-	a.flashTaskMu.Lock()
-	a.flashTasks[id] = cancelTask
-	a.flashTaskMu.Unlock()
+	if err := a.reserveFlashTask(id, cancelTask); err != nil {
+		return "", err
+	}
+	// Re-check under the task lock: a concurrent StartFlashMinkernel for the
+	// same port may have marked the stage done while we were validating.
+	if a.minkernelAlreadyFlashed(port) {
+		a.unregisterFlashTask(id)
+		cancelTask()
+		return "", errors.New("MinKernel was already flashed on this phone; install PRP recovery instead")
+	}
 	devCopy := *dev
 	go func() {
 		defer a.unregisterFlashTask(id)
@@ -222,14 +296,17 @@ func (a *App) StartFlashMinkernel(port string) (string, error) {
 	return id, nil
 }
 
-// StartFlashPRP starts stage 2 for MinKernel devices (from MinKernel fastboot)
-// or the legacy single-stage PRP flash for lk2nd/adb-dd/heimdall recipes. It
-// returns a task id immediately; progress arrives via flash:* events.
-// Wails-bound.
+// StartFlashPRP starts the PRP recovery stage for MinKernel devices (from
+// MinKernel fastboot) or the legacy single-stage PRP flash for lk2nd/adb-dd/
+// heimdall recipes. It returns a task id immediately; progress arrives via
+// flash:* events. Wails-bound.
 func (a *App) StartFlashPRP(port, method string) (string, error) {
 	port = strings.TrimSpace(port)
 	if port == "" {
 		return "", errors.New("port is required")
+	}
+	if a.flashBusy() {
+		return "", errors.New("a flash is already running on this phone; wait for it to finish or cancel it")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	cat, err := a.ensureCatalog(ctx)
@@ -251,7 +328,8 @@ func (a *App) StartFlashPRP(port, method string) (string, error) {
 	if method == "" {
 		method = strings.ToLower(strings.TrimSpace(dev.FlashMethod))
 	}
-	if strings.EqualFold(strings.TrimSpace(dev.Bootloader.Kind), "minkernel") {
+	isMinkernel := strings.EqualFold(strings.TrimSpace(dev.Bootloader.Kind), "minkernel")
+	if isMinkernel {
 		if method != "fastboot-bootimg" && method != "fastboot" {
 			return "", fmt.Errorf("device %s installs PRP from MinKernel fastboot, not %q", port, method)
 		}
@@ -263,15 +341,18 @@ func (a *App) StartFlashPRP(port, method string) (string, error) {
 			return "", fmt.Errorf("unsupported flash method %q", method)
 		}
 	}
+	if st := a.GetDeviceState(); st.State == devicewatch.StatePRP {
+		return "", errors.New("the phone is already in PRP recovery; install PeacockOS from the PRP dashboard")
+	}
 
 	id, err := newBuildID()
 	if err != nil {
 		return "", err
 	}
 	taskCtx, cancelTask := context.WithCancel(context.Background())
-	a.flashTaskMu.Lock()
-	a.flashTasks[id] = cancelTask
-	a.flashTaskMu.Unlock()
+	if err := a.reserveFlashTask(id, cancelTask); err != nil {
+		return "", err
+	}
 	devCopy := *dev
 	go func() {
 		defer a.unregisterFlashTask(id)
@@ -456,24 +537,33 @@ func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.
 		return
 	}
 
-	// 4. Confirm the phone came back in MinKernel fastboot.
+	// 4. The phone restarts into MinKernel. Mark stage 1 done and continue
+	// directly into PRP recovery: no second user action.
+	a.markMinkernelFlashed(dev.Port)
+	s.stage = "prp"
 	emitPhase("wait", 80, "Waiting for MinKernel")
-	logf("waiting for the phone to reappear in fastboot running MinKernel")
+	logf("waiting for the phone to restart in MinKernel fastboot")
 	mkSerial, ok := waitFastbootMinkernel(ctx, root, 60*time.Second)
 	if !ok {
-		fail(errors.New("device did not reappear in fastboot running MinKernel; keep the phone connected and retry from fastboot"))
+		fail(errors.New("phone did not restart in MinKernel fastboot; keep the phone connected and retry"))
 		return
 	}
 	a.rememberMinkernelSerial(mkSerial, dev.Port)
-	logf("MinKernel fastboot detected; ready to install PRP recovery")
-	emitPhase("done", 100, "MinKernel flashed")
-	logf("MinKernel flashed successfully; next step is Install PRP recovery from MinKernel")
-	s.emitDone("fastboot-bootimg", mkPath, img.Version, img.SHA256)
+	logf("MinKernel fastboot detected (" + mkSerial + "); continuing with PRP recovery install")
+	method := strings.ToLower(strings.TrimSpace(dev.FlashMethod))
+	if method == "" {
+		method = "fastboot-bootimg"
+	}
+	a.runFlashPRPStage(ctx, dev, method, s)
 }
 
 func (a *App) runFlashPRP(ctx context.Context, taskID string, dev catalog.Device, method string) {
 	s := a.newFlashSession(ctx, taskID, dev, "prp")
 	defer s.close()
+	a.runFlashPRPStage(ctx, dev, method, s)
+}
+
+func (a *App) runFlashPRPStage(ctx context.Context, dev catalog.Device, method string, s *flashSession) {
 	logf := s.logf
 	emitPhase := s.emitPhase
 	fail := s.fail
@@ -483,7 +573,7 @@ func (a *App) runFlashPRP(ctx context.Context, taskID string, dev catalog.Device
 		defer a.setMinkernelPending("")
 	}
 
-	logf(fmt.Sprintf("[peacock-gui] PRP flash %s (%s) via %s", dev.Name, dev.Port, method))
+	logf(fmt.Sprintf("[peacock-gui] PRP flash %s (%s) via %s", dev.Name, dev.Port, flashMethodLabel(method)))
 	if s.logPath != "" {
 		logf("[peacock-gui] log: " + s.logPath)
 	}
@@ -504,24 +594,38 @@ func (a *App) runFlashPRP(ctx context.Context, taskID string, dev catalog.Device
 		return
 	}
 
-	// 1. Resolve + download + verify the signed PRP recovery image.
-	emitPhase("download", 5, "Resolving PRP recovery image")
-	img, imagePath, err := client.EnsureDeviceImage(ctx, "prp", dev.Port, dev.Arch, func(done, total int64) {
-		pct := 5
-		if total > 0 {
-			pct = 5 + int(done*30/total)
-			if pct > 35 {
-				pct = 35
+	// 1. Legacy flows download/verify PRP before transport checks, matching
+	// the original single-stage order. MinKernel waits until its fastboot
+	// serial is confirmed so the keepalive can hold its menu open while the
+	// image is fetched.
+	var img *catalog.Image
+	var imagePath string
+	downloadPRP := func() bool {
+		emitPhase("download", 5, "Resolving PRP recovery image")
+		var derr error
+		img, imagePath, derr = client.EnsureDeviceImage(ctx, "prp", dev.Port, dev.Arch, func(done, total int64) {
+			pct := 5
+			if total > 0 {
+				pct = 5 + int(done*30/total)
+				if pct > 35 {
+					pct = 35
+				}
 			}
+			emitPhase("download", pct, "Downloading PRP recovery image")
+		})
+		if derr != nil {
+			fail(fmt.Errorf("download PRP recovery image: %w", derr))
+			return false
 		}
-		emitPhase("download", pct, "Downloading PRP recovery image")
-	})
-	if err != nil {
-		fail(fmt.Errorf("download PRP recovery image: %w", err))
-		return
+		emitPhase("verify", 38, "Verified signature and sha256")
+		logf(fmt.Sprintf("verified %s version=%s sha256=%s", filepath.Base(imagePath), img.Version, img.SHA256))
+		return true
 	}
-	emitPhase("verify", 38, "Verified signature and sha256")
-	logf(fmt.Sprintf("verified %s version=%s sha256=%s", filepath.Base(imagePath), img.Version, img.SHA256))
+	if !isMinkernel {
+		if !downloadPRP() {
+			return
+		}
+	}
 
 	// 2. Determine transport + serial and check unlock state.
 	var serial string
@@ -569,7 +673,7 @@ func (a *App) runFlashPRP(ctx context.Context, taskID string, dev catalog.Device
 	case strings.HasPrefix(method, "heimdall"):
 		serial = "download-mode"
 		emitPhase("unlock-check", 40, "Confirming Download Mode")
-		detected, derr := pipeline.FlashDetect(root, "heimdall")
+		detected, derr := pipeline.FlashDetect(ctx, root, "heimdall")
 		if derr != nil {
 			fail(fmt.Errorf("detect download mode: %w", derr))
 			return
@@ -582,19 +686,18 @@ func (a *App) runFlashPRP(ctx context.Context, taskID string, dev catalog.Device
 
 	default: // fastboot-bootimg / fastboot
 		if isMinkernel {
-			if state.State == devicewatch.StateFastboot && state.Fastboot != nil && state.Fastboot.Serial != "" {
-				serial = state.Fastboot.Serial
-			}
-			if serial == "" {
-				if fbs, ok := waitFastbootSerial(ctx, root, 5*time.Second); ok {
-					serial = fbs
+			var ok bool
+			serial, ok = waitFastbootMinkernel(ctx, root, 5*time.Second)
+			if !ok {
+				if a.minkernelAlreadyFlashed(dev.Port) {
+					fail(errors.New("phone is not in MinKernel fastboot; keep it connected so it can restart into MinKernel, then retry"))
+				} else {
+					fail(errors.New("phone is not in MinKernel fastboot; start Flash MinKernel for this phone in Peacock GUI so it can continue to PRP recovery"))
 				}
-			}
-			if serial == "" {
-				fail(errors.New("phone is not in MinKernel fastboot; flash MinKernel first, then retry from the MinKernel fastboot screen"))
 				return
 			}
 			a.rememberMinkernelSerial(serial, dev.Port)
+			a.markMinkernelFlashed(dev.Port)
 			emitPhase("unlock-check", 40, "Checking bootloader lock state")
 			unlockOut, uerr := pipeline.FastbootGetVar(ctx, root, serial, "unlocked")
 			if uerr != nil {
@@ -619,10 +722,22 @@ func (a *App) runFlashPRP(ctx context.Context, taskID string, dev catalog.Device
 			}
 			product := minkernel.ParseFastbootProduct(out)
 			if !minkernel.IsProduct(product) && !minkernel.IsSerial(serial) {
-				fail(fmt.Errorf("fastboot reports product %q; MinKernel is not running. Flash MinKernel first, then retry from the MinKernel fastboot screen", product))
+				if a.minkernelAlreadyFlashed(dev.Port) {
+					fail(fmt.Errorf("fastboot reports product %q, not MinKernel; keep the phone connected so it can restart into MinKernel, then retry", product))
+				} else {
+					fail(fmt.Errorf("fastboot reports product %q, not MinKernel; start Flash MinKernel for this phone in Peacock GUI so it can continue to PRP recovery", product))
+				}
 				return
 			}
 			logf("MinKernel fastboot confirmed")
+			// Keep sending fastboot commands while the image downloads so
+			// MinKernel sees activity and suspends its auto-boot countdown.
+			stopPause := startFastbootPause(ctx, root, serial)
+			downloaded := downloadPRP()
+			stopPause()
+			if !downloaded {
+				return
+			}
 		} else {
 			if state.State == devicewatch.StateADB {
 				if state.Unlock == devicewatch.UnlockLocked {
@@ -710,7 +825,7 @@ func (a *App) runFlashPRP(ctx context.Context, taskID string, dev catalog.Device
 		BootloaderImage: bootloaderPath,
 		Reboot:          reboot,
 	}
-	logf(fmt.Sprintf("flashing %s via %s (serial=%s)", filepath.Base(imagePath), method, serial))
+	logf(fmt.Sprintf("flashing %s via %s (serial=%s)", filepath.Base(imagePath), flashMethodLabel(method), serial))
 	err = pipeline.FlashPRP(ctx, root, serial, plan, func(phase string, percent int, message string) {
 		if phase == "done" {
 			// flash:done is emitted after we record the result below.
@@ -787,11 +902,15 @@ func bootloaderImageTarget(dev catalog.Device) (string, string) {
 	return "", ""
 }
 
+const fastbootPollCallTimeout = 2 * time.Second
+
 // waitFastbootSerial polls fastboot devices until one appears or timeout.
 func waitFastbootSerial(ctx context.Context, root string, timeout time.Duration) (string, bool) {
 	deadline := time.Now().Add(timeout)
 	for {
-		serials, err := pipeline.FastbootDevices(ctx, root)
+		callCtx, cancel := context.WithTimeout(ctx, fastbootPollCallTimeout)
+		serials, err := pipeline.FastbootDevices(callCtx, root)
+		cancel()
 		if err == nil && len(serials) > 0 {
 			return serials[0], true
 		}
@@ -801,40 +920,96 @@ func waitFastbootSerial(ctx context.Context, root string, timeout time.Duration)
 		select {
 		case <-ctx.Done():
 			return "", false
-		case <-time.After(time.Second):
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
 }
 
 // waitFastbootMinkernel polls until a fastboot device identifies as MinKernel
 // (QCOM "MinKernel", MTK "MimKermel23"/"OKAYMimKermel23", or a MinKernel serial).
+// One fastboot getvar is sent per poll so MinKernel's auto-boot countdown stays
+// suspended even when the serial alone identifies it.
 func waitFastbootMinkernel(ctx context.Context, root string, timeout time.Duration) (string, bool) {
+	return waitFastbootMinkernelWith(ctx, timeout,
+		func(callCtx context.Context) ([]string, error) {
+			return pipeline.FastbootDevices(callCtx, root)
+		},
+		func(callCtx context.Context, serial, key string) (string, error) {
+			return pipeline.FastbootGetVar(callCtx, root, serial, key)
+		},
+	)
+}
+
+func waitFastbootMinkernelWith(
+	ctx context.Context,
+	timeout time.Duration,
+	devices func(context.Context) ([]string, error),
+	getvar func(context.Context, string, string) (string, error),
+) (string, bool) {
 	deadline := time.Now().Add(timeout)
 	for {
-		serials, err := pipeline.FastbootDevices(ctx, root)
+		callCtx, cancel := context.WithTimeout(ctx, fastbootPollCallTimeout)
+		serials, err := devices(callCtx)
+		cancel()
 		if err == nil {
 			for _, s := range serials {
-				if minkernel.IsSerial(s) {
-					return s, true
-				}
-				out, gerr := pipeline.FastbootGetVar(ctx, root, s, "product")
+				callCtx, cancel := context.WithTimeout(ctx, fastbootPollCallTimeout)
+				out, gerr := getvar(callCtx, s, "product")
+				cancel()
 				if gerr != nil {
 					continue
 				}
 				prod := minkernel.ParseFastbootProduct(out)
-				if minkernel.IsProduct(prod) {
+				if minkernel.IsProduct(prod) || minkernel.IsSerial(s) {
 					return s, true
 				}
 			}
 		}
-		if ctx.Err() != nil || time.Now().After(deadline) {
+		remaining := time.Until(deadline)
+		if ctx.Err() != nil || remaining <= 0 {
 			return "", false
 		}
+		wait := 500 * time.Millisecond
+		if remaining < wait {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return "", false
-		case <-time.After(time.Second):
+		case <-timer.C:
 		}
+	}
+}
+
+const minkernelPauseDelay = 300 * time.Millisecond
+
+// startFastbootPause keeps issuing a fastboot getvar while a long operation
+// (the PRP image download) runs. MinKernel suspends its auto-boot countdown
+// whenever it sees fastboot command activity on the menu's USB poll loop.
+func startFastbootPause(ctx context.Context, root, serial string) func() {
+	pingCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait := time.NewTimer(minkernelPauseDelay)
+		defer wait.Stop()
+		for {
+			select {
+			case <-pingCtx.Done():
+				return
+			case <-wait.C:
+			}
+			callCtx, callCancel := context.WithTimeout(pingCtx, fastbootPollCallTimeout)
+			_, _ = pipeline.FastbootGetVar(callCtx, root, serial, "product")
+			callCancel()
+			wait.Reset(minkernelPauseDelay)
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
 	}
 }
 
