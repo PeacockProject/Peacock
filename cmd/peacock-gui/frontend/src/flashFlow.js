@@ -52,9 +52,13 @@ export function fastbootInstallStatus(fastboot) {
   if (fb.prpChecked) {
     const version = String(fb.prpVersion || "").trim();
     if (fb.prpInstalled) {
-      lines.push(version
-        ? `PRP recovery ${version} is installed on this phone.`
-        : "PRP recovery is installed on this phone. Its version could not be read.");
+      if (version) {
+        lines.push(`PRP recovery ${version} is installed on this phone.`);
+      } else if (fb.prpVersionUnreadable) {
+        lines.push("PRP recovery is installed on this phone, but its version marker is malformed. Reinstall PRP recovery from Peacock to repair it.");
+      } else {
+        lines.push("PRP recovery is installed on this phone. Its version could not be read.");
+      }
     } else {
       lines.push("No PRP recovery image is installed on this phone yet.");
     }

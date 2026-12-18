@@ -63,6 +63,8 @@ type fakeFastboot struct {
 	serials []string
 	vars    map[string]string
 	oems    map[string]string
+	oemErrs map[string]error
+	oemHook func(ctx context.Context, command string) (string, error)
 	keys    []string
 	oemCmds []string
 	err     error
@@ -82,6 +84,12 @@ func (f *fakeFastboot) GetVar(ctx context.Context, serial, key string) (string, 
 
 func (f *fakeFastboot) OEM(ctx context.Context, serial, command string) (string, error) {
 	f.oemCmds = append(f.oemCmds, command)
+	if f.oemHook != nil {
+		return f.oemHook(ctx, command)
+	}
+	if err := f.oemErrs[command]; err != nil {
+		return "", err
+	}
 	if v, ok := f.oems[command]; ok {
 		return v, nil
 	}
@@ -504,11 +512,96 @@ func TestProbeMinkernelPRPAndOSFailReplies(t *testing.T) {
 	if st.Fastboot == nil {
 		t.Fatalf("state = %+v", st)
 	}
-	if st.Fastboot.PRPInstalled || st.Fastboot.PRPVersion != "" || !st.Fastboot.PRPChecked || st.Fastboot.OSInstalled || !st.Fastboot.OSChecked {
+	if st.Fastboot.PRPInstalled || st.Fastboot.PRPVersion != "" || st.Fastboot.PRPVersionUnreadable || !st.Fastboot.PRPChecked || st.Fastboot.OSInstalled || !st.Fastboot.OSChecked {
 		t.Fatalf("failed probes should be reported absent: %+v", st.Fastboot)
 	}
 	if st.Error != "" {
 		t.Fatalf("optional probe FAIL must not set state error: %q", st.Error)
+	}
+}
+
+func TestProbeMinkernelPRPInvalidVersion(t *testing.T) {
+	fb := &fakeFastboot{
+		serials: []string{"MinKernel-msm8953"},
+		vars:    map[string]string{"product": "product: MinKernel\n"},
+		oems: map[string]string{
+			"installedprp": "(bootloader) prp-version=invalid\nOKAY [  0.001s]\n",
+			"installedos":  "(bootloader) os-installed=yes\nOKAY [  0.001s]\n",
+		},
+	}
+	w := NewWatcher()
+	w.Fastboot = fb
+	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+	w.MinkernelHint = func(string) string { return "xiaomi-daisy" }
+	st := w.ProbeOnce(context.Background())
+	if st.Fastboot == nil {
+		t.Fatalf("state = %+v", st)
+	}
+	if !st.Fastboot.PRPInstalled || st.Fastboot.PRPVersion != "" || !st.Fastboot.PRPVersionUnreadable || !st.Fastboot.PRPChecked {
+		t.Fatalf("malformed marker should be installed+unreadable: %+v", st.Fastboot)
+	}
+	if st.Error != "" {
+		t.Fatalf("malformed marker must not set state error: %q", st.Error)
+	}
+}
+
+func TestProbeMinkernelOEMTimeoutRecorded(t *testing.T) {
+	fb := &fakeFastboot{
+		serials: []string{"MinKernel-msm8953"},
+		vars:    map[string]string{"product": "product: MinKernel\n"},
+		oemHook: func(ctx context.Context, command string) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		},
+	}
+	w := NewWatcher()
+	w.Fastboot = fb
+	w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+	w.MinkernelHint = func(string) string { return "xiaomi-daisy" }
+	w.ProbeTimeout = 20 * time.Millisecond
+	st := w.ProbeOnce(context.Background())
+	if st.State != StateFastboot || st.Fastboot == nil {
+		t.Fatalf("state = %+v", st)
+	}
+	if st.Fastboot.PRPInstalled || st.Fastboot.PRPChecked || !strings.Contains(st.Fastboot.PRPProbeError, "installedprp") || !strings.Contains(st.Fastboot.PRPProbeError, "timed out") {
+		t.Fatalf("prp probe error = %+v", st.Fastboot)
+	}
+	if st.Fastboot.OSInstalled || st.Fastboot.OSChecked || !strings.Contains(st.Fastboot.OSProbeError, "installedos") {
+		t.Fatalf("os probe error = %+v", st.Fastboot)
+	}
+	if st.Error != "" {
+		t.Fatalf("optional probe timeout must not set state error: %q", st.Error)
+	}
+}
+
+func TestStateFingerprintIncludesProbeDiagnostics(t *testing.T) {
+	base := DeviceState{
+		State: StateFastboot,
+		Fastboot: &FastbootInfo{
+			Serial: "MinKernel-msm8953", Product: "MinKernel", Minkernel: true,
+			PRPInstalled: true, PRPVersion: "0.0.46", PRPChecked: true,
+		},
+	}
+	same := base
+	sameFB := *base.Fastboot
+	same.Fastboot = &sameFB
+	if stateFingerprint(base) != stateFingerprint(same) {
+		t.Fatal("identical fastboot state must share a fingerprint")
+	}
+	unreadable := base
+	unreadableFB := *base.Fastboot
+	unreadableFB.PRPVersion = ""
+	unreadableFB.PRPVersionUnreadable = true
+	unreadable.Fastboot = &unreadableFB
+	if stateFingerprint(base) == stateFingerprint(unreadable) {
+		t.Fatal("unreadable version must change the fingerprint")
+	}
+	failed := base
+	failedFB := *base.Fastboot
+	failedFB.PRPProbeError = "installedprp: probe timed out after 2s"
+	failed.Fastboot = &failedFB
+	if stateFingerprint(base) == stateFingerprint(failed) {
+		t.Fatal("probe error must change the fingerprint")
 	}
 }
 
@@ -561,23 +654,30 @@ func TestParseFastbootOEMHelpers(t *testing.T) {
 		out         string
 		wantIn      bool
 		wantVer     string
+		wantUnread  bool
 		wantChecked bool
 	}{
-		{"bootloader prefix", "(bootloader) prp-version=0.0.46\nOKAY [  0.001s]\n", true, "0.0.46", true},
-		{"bare payload", "prp-version=0.0.46\nOKAY [  0.001s]\n", true, "0.0.46", true},
-		{"unknown version", "(bootloader) prp-version=unknown\nOKAY [ 0.001s]\n", true, "", true},
-		{"no marker", "FAILED (remote: 'no prp')\nfastboot: error: Command failed\n", false, "", true},
-		{"old firmware", "FAILED (remote: 'unknown command')\nfastboot: error: Command failed\n", false, "", false},
-		{"empty", "", false, "", false},
+		{"bootloader prefix", "(bootloader) prp-version=0.0.46\nOKAY [  0.001s]\n", true, "0.0.46", false, true},
+		{"bare payload", "prp-version=0.0.46\nOKAY [  0.001s]\n", true, "0.0.46", false, true},
+		{"crlf and spaces", "  (bootloader) prp-version = 0.0.46\r\nOKAY [ 0.001s]\r\n", true, "0.0.46", false, true},
+		{"unknown version", "(bootloader) prp-version=unknown\nOKAY [ 0.001s]\n", true, "", true, true},
+		{"invalid version", "(bootloader) prp-version=invalid\nOKAY [  0.001s]\n", true, "", true, true},
+		{"no marker", "FAILED (remote: 'no prp')\nfastboot: error: Command failed\n", false, "", false, true},
+		{"old firmware", "FAILED (remote: 'unknown command')\nfastboot: error: Command failed\n", false, "", false, false},
+		{"transport noise", "usb_read failed: No such device\n", false, "", false, false},
+		{"empty", "", false, "", false, false},
 	}
 	for _, tc := range cases {
-		gotIn, gotVer, gotChecked := ParseFastbootPRPInstalled(tc.out)
-		if gotIn != tc.wantIn || gotVer != tc.wantVer || gotChecked != tc.wantChecked {
-			t.Errorf("%s: installed=%v version=%q checked=%v, want %v %q %v", tc.name, gotIn, gotVer, gotChecked, tc.wantIn, tc.wantVer, tc.wantChecked)
+		gotIn, gotVer, gotUnread, gotChecked := ParseFastbootPRPInstalled(tc.out)
+		if gotIn != tc.wantIn || gotVer != tc.wantVer || gotUnread != tc.wantUnread || gotChecked != tc.wantChecked {
+			t.Errorf("%s: installed=%v version=%q unreadable=%v checked=%v, want %v %q %v %v", tc.name, gotIn, gotVer, gotUnread, gotChecked, tc.wantIn, tc.wantVer, tc.wantUnread, tc.wantChecked)
 		}
 	}
 	if ok, checked := ParseFastbootOSInstalled("(bootloader) os-installed=yes\nOKAY [  0.001s]\n"); !ok || !checked {
 		t.Errorf("os-installed=yes: installed=%v checked=%v", ok, checked)
+	}
+	if ok, checked := ParseFastbootOSInstalled("(bootloader) os-installed = yes\r\nOKAY\r\n"); !ok || !checked {
+		t.Errorf("os-installed=yes spaced: installed=%v checked=%v", ok, checked)
 	}
 	if ok, checked := ParseFastbootOSInstalled("FAILED (remote: 'no bootable os')\n"); ok || !checked {
 		t.Errorf("no bootable os: installed=%v checked=%v", ok, checked)
@@ -585,9 +685,12 @@ func TestParseFastbootOEMHelpers(t *testing.T) {
 	if ok, checked := ParseFastbootOSInstalled("FAILED (remote: 'peacock_boot not found')\n"); ok || !checked {
 		t.Errorf("peacock_boot not found: installed=%v checked=%v", ok, checked)
 	}
+	if ok, checked := ParseFastbootOSInstalled("(bootloader) os-installed=no\nOKAY [ 0.001s]\n"); ok || !checked {
+		t.Errorf("os-installed=no: installed=%v checked=%v", ok, checked)
+	}
 	for _, out := range []string{
 		"FAILED (remote: 'unknown command')\n",
-		"(bootloader) os-installed=no\nOKAY [ 0.001s]\n",
+		"usb_read failed: No such device\n",
 		"",
 	} {
 		if ok, checked := ParseFastbootOSInstalled(out); ok || checked {

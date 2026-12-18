@@ -119,29 +119,32 @@ func ParseFastbootUnlocked(out string) string {
 }
 
 var (
-	fastbootPRPPayloadRe = regexp.MustCompile(`(?im)^\s*(?:\(bootloader\)\s*)?prp-version=\s*([^\s\r\n]+)\s*$`)
+	fastbootPRPPayloadRe = regexp.MustCompile(`(?im)\bprp-version\s*=\s*([^\s\r\n]+)`)
 	fastbootPRPAbsentRe  = regexp.MustCompile(`(?im)^\s*FAILED\s*\(\s*remote:\s*['"]?no prp['"]?\s*\)`)
-	fastbootOSPayloadRe  = regexp.MustCompile(`(?im)^\s*(?:\(bootloader\)\s*)?os-installed=\s*yes\s*$`)
+	fastbootOSPayloadRe  = regexp.MustCompile(`(?im)\bos-installed\s*=\s*yes\b`)
 	fastbootOSAbsentRe   = regexp.MustCompile(`(?im)^\s*FAILED\s*\(\s*remote:\s*['"]?(?:no bootable os|peacock_boot not found)['"]?\s*\)`)
+	fastbootOSNoRe       = regexp.MustCompile(`(?im)\bos-installed\s*=\s*no\b`)
 )
 
 // ParseFastbootPRPInstalled interprets `oem installedprp` output. MinKernel
-// answers with an OKAY payload `prp-version=<version>` (host fastboot prints
+// answers with an INFO packet `prp-version=<version>` (host fastboot prints
 // it with a "(bootloader) " prefix) or FAIL `no prp` when the recovery image
-// has no PRP marker. Anything else (older MinKernel, transport error) leaves
-// reported false.
-func ParseFastbootPRPInstalled(out string) (installed bool, version string, reported bool) {
+// has no PRP marker. A marker whose version line is malformed is reported as
+// installed with an unreadable version (MinKernel emits `invalid`; older
+// builds emitted `unknown`). Anything else (older MinKernel, transport
+// error) leaves reported false.
+func ParseFastbootPRPInstalled(out string) (installed bool, version string, unreadable bool, reported bool) {
 	if m := fastbootPRPPayloadRe.FindStringSubmatch(out); len(m) == 2 {
 		version = strings.TrimSpace(m[1])
-		if strings.EqualFold(version, "unknown") {
-			version = ""
+		if strings.EqualFold(version, "unknown") || strings.EqualFold(version, "invalid") {
+			return true, "", true, true
 		}
-		return true, version, true
+		return true, version, false, true
 	}
 	if fastbootPRPAbsentRe.MatchString(out) {
-		return false, "", true
+		return false, "", false, true
 	}
-	return false, "", false
+	return false, "", false, false
 }
 
 // ParseFastbootOSInstalled interprets `oem installedos` output. MinKernel
@@ -152,7 +155,7 @@ func ParseFastbootOSInstalled(out string) (installed bool, reported bool) {
 	if fastbootOSPayloadRe.MatchString(out) {
 		return true, true
 	}
-	if fastbootOSAbsentRe.MatchString(out) {
+	if fastbootOSAbsentRe.MatchString(out) || fastbootOSNoRe.MatchString(out) {
 		return false, true
 	}
 	return false, false

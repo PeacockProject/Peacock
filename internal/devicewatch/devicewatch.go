@@ -60,11 +60,16 @@ type FastbootInfo struct {
 	// image marker footer, and whether peacock_boot holds a bootable OS.
 	// Checked is true only when the MinKernel command answered definitively
 	// (installed, or FAIL no marker/OS); older builds or errors leave it false.
-	PRPInstalled bool   `json:"prpInstalled"`
-	PRPVersion   string `json:"prpVersion,omitempty"`
-	PRPChecked   bool   `json:"prpChecked"`
-	OSInstalled  bool   `json:"osInstalled"`
-	OSChecked    bool   `json:"osChecked"`
+	// ProbeError keeps the transport/timeout diagnostic for the hub without
+	// turning an optional firmware probe into a device error.
+	PRPInstalled         bool   `json:"prpInstalled"`
+	PRPVersion           string `json:"prpVersion,omitempty"`
+	PRPVersionUnreadable bool   `json:"prpVersionUnreadable,omitempty"`
+	PRPChecked           bool   `json:"prpChecked"`
+	PRPProbeError        string `json:"prpProbeError,omitempty"`
+	OSInstalled          bool   `json:"osInstalled"`
+	OSChecked            bool   `json:"osChecked"`
+	OSProbeError         string `json:"osProbeError,omitempty"`
 }
 
 // PRPInfo is a reachable recovery-side agent.
@@ -351,9 +356,17 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 			if fb.Minkernel {
 				// Both probes are read-only and one-shot; failures (for
 				// example an older MinKernel without them) leave the flags
-				// false without failing the watcher tick.
-				fb.PRPInstalled, fb.PRPVersion, fb.PRPChecked = w.probePRPInstall(ctx, timeout, serial)
-				fb.OSInstalled, fb.OSChecked = w.probeOSInstall(ctx, timeout, serial)
+				// false without failing the watcher tick. Keep the error on
+				// the fastboot snapshot so timeouts stay diagnosable.
+				var perr error
+				fb.PRPInstalled, fb.PRPVersion, fb.PRPVersionUnreadable, fb.PRPChecked, perr = w.probePRPInstall(ctx, timeout, serial)
+				if perr != nil {
+					fb.PRPProbeError = perr.Error()
+				}
+				fb.OSInstalled, fb.OSChecked, perr = w.probeOSInstall(ctx, timeout, serial)
+				if perr != nil {
+					fb.OSProbeError = perr.Error()
+				}
 			} else {
 				out, gerr = runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
 					return w.Fastboot.GetVar(c, serial, "unlocked")
@@ -405,24 +418,26 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 	return st
 }
 
-func (w *Watcher) probePRPInstall(ctx context.Context, timeout time.Duration, serial string) (bool, string, bool) {
+func (w *Watcher) probePRPInstall(ctx context.Context, timeout time.Duration, serial string) (bool, string, bool, bool, error) {
 	out, err := runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
 		return w.Fastboot.OEM(c, serial, "installedprp")
 	})
 	if err != nil {
-		return false, "", false
+		return false, "", false, false, fmt.Errorf("installedprp: %w", err)
 	}
-	return ParseFastbootPRPInstalled(out)
+	installed, version, unreadable, reported := ParseFastbootPRPInstalled(out)
+	return installed, version, unreadable, reported, nil
 }
 
-func (w *Watcher) probeOSInstall(ctx context.Context, timeout time.Duration, serial string) (bool, bool) {
+func (w *Watcher) probeOSInstall(ctx context.Context, timeout time.Duration, serial string) (bool, bool, error) {
 	out, err := runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
 		return w.Fastboot.OEM(c, serial, "installedos")
 	})
 	if err != nil {
-		return false, false
+		return false, false, fmt.Errorf("installedos: %w", err)
 	}
-	return ParseFastbootOSInstalled(out)
+	installed, reported := ParseFastbootOSInstalled(out)
+	return installed, reported, nil
 }
 
 // runProbeCall enforces a hard wall-clock bound even if a probe backend
@@ -582,7 +597,7 @@ func stateFingerprint(s DeviceState) string {
 	if s.Fastboot != nil {
 		fmt.Fprintf(&b, "|fb:%s:%s:%s:%t", s.Fastboot.Serial, s.Fastboot.Product, s.Fastboot.Unlocked, s.Fastboot.Minkernel)
 		if s.Fastboot.Minkernel {
-			fmt.Fprintf(&b, ":prp=%t:%s:%t:os=%t:%t", s.Fastboot.PRPInstalled, s.Fastboot.PRPVersion, s.Fastboot.PRPChecked, s.Fastboot.OSInstalled, s.Fastboot.OSChecked)
+			fmt.Fprintf(&b, ":prp=%t:%s:%t:%t:%s:os=%t:%t:%s", s.Fastboot.PRPInstalled, s.Fastboot.PRPVersion, s.Fastboot.PRPVersionUnreadable, s.Fastboot.PRPChecked, s.Fastboot.PRPProbeError, s.Fastboot.OSInstalled, s.Fastboot.OSChecked, s.Fastboot.OSProbeError)
 		}
 	}
 	if s.PRP != nil {

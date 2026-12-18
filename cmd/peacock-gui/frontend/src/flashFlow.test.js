@@ -69,6 +69,10 @@ test("fastbootInstallStatus reports answered MinKernel OEM probes only", () => {
     ],
   );
   assert.deepEqual(
+    fastbootInstallStatus({ prpChecked: true, prpInstalled: true, prpVersion: "", prpVersionUnreadable: true }),
+    ["PRP recovery is installed on this phone, but its version marker is malformed. Reinstall PRP recovery from Peacock to repair it."],
+  );
+  assert.deepEqual(
     fastbootInstallStatus({ prpChecked: true, prpInstalled: false, osChecked: false }),
     ["No PRP recovery image is installed on this phone yet."],
   );
