@@ -699,14 +699,14 @@ export default function PrpInstallWizard({
                 {cancelled
                   ? "Installation cancelled"
                   : desktopLost
-                    ? "USB connection dropped"
+                    ? "Desktop connection lost"
                     : "Installation didn't finish"}
               </p>
               <p className="prose prose-sm">
                 {cancelled
                   ? "The install was stopped before it finished."
                   : desktopLost
-                    ? "The install stopped because desktop internet forwarding needs the USB connection. Reconnect the cable and try again."
+                    ? "The install stopped because the desktop connection to the phone was lost, so internet forwarding stopped. Try again when the connection is back."
                     : "The installer stopped before completing. You can try again."}
               </p>
               {err && err.message && <ErrorDetails text={err.message} />}
