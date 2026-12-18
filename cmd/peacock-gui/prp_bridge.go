@@ -154,7 +154,13 @@ func (a *App) ensurePRPClient() (*prp.Client, error) {
 			Addr:          addr,
 			KnownHostsDir: prp.DefaultKnownHostsDir(),
 			HostID:        addr,
-			Logf:          func(msg string) { a.appendPRPLog(msg + "\n") },
+			// PRP recovery is a monolithic initramfs: dropbear generates a
+			// fresh host key on every recovery boot, including the reboot
+			// after flashing a new recovery image. Remember the latest pin
+			// instead of blocking the continuous MinKernel -> PRP -> install
+			// flow on a key that can never stay stable across boots.
+			AcceptHostKeyChange: true,
+			Logf:                func(msg string) { a.appendPRPLog(msg + "\n") },
 		},
 		Packages:   fetcher,
 		OnEvent:    a.onPRPEvent,

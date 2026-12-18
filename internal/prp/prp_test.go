@@ -1022,9 +1022,25 @@ func TestKnownHostsTOFU(t *testing.T) {
 	if changed.NewFingerprint != ssh.FingerprintSHA256(key2) {
 		t.Fatalf("fingerprints = %+v", changed)
 	}
+	// A refused change must leave the existing pin untouched.
+	pinPath := filepath.Join(kh.Dir, safeHostName("172.16.42.1:22")+".pub")
+	if raw, err := os.ReadFile(pinPath); err != nil {
+		t.Fatalf("read pin after refusal: %v", err)
+	} else if got, perr := parseKnownHostKey(string(raw)); perr != nil || !bytes.Equal(got.Marshal(), key1.Marshal()) {
+		t.Fatalf("pin changed despite refusal: %v", perr)
+	}
 	kh.AcceptChanged = true
 	if err := kh.Check("172.16.42.1:22", key2); err != nil {
 		t.Fatalf("accepted changed key: %v", err)
+	}
+	if raw, err := os.ReadFile(pinPath); err != nil {
+		t.Fatalf("read refreshed pin: %v", err)
+	} else if got, perr := parseKnownHostKey(string(raw)); perr != nil || !bytes.Equal(got.Marshal(), key2.Marshal()) {
+		t.Fatalf("pin not refreshed after accepted change: %v", perr)
+	}
+	kh.AcceptChanged = false
+	if err := kh.Check("172.16.42.1:22", key2); err != nil {
+		t.Fatalf("refreshed pin rejected: %v", err)
 	}
 }
 

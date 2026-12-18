@@ -5,8 +5,10 @@ package prp
 // The recovery gadget network serves SSH on 172.16.42.1:22. Authentication is
 // root with a blank password (the PRP convention), with public keys tried too
 // when present. Host keys are pinned TOFU per device identity under
-// ~/.local/var/peacock/known_hosts/; a changed key is refused with an explicit
-// HostKeyChangedError unless the caller confirmed it.
+// ~/.local/var/peacock/known_hosts/. A changed key is refused with an explicit
+// HostKeyChangedError unless the caller confirmed it; the GUI sets
+// AcceptHostKeyChange because the ephemeral PRP initramfs regenerates its
+// dropbear host key on every recovery boot and refreshes the pin.
 
 import (
 	"bytes"
