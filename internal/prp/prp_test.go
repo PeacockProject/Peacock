@@ -206,12 +206,14 @@ func (d *fakeDaemon) handleRequest(f Frame) {
 		}
 		return
 	}
-	res, perr := h(f.Params)
-	if perr != nil {
-		d.respondError(f.ID, perr.Code, perr.Message)
-		return
-	}
-	d.respond(f.ID, res)
+	go func() {
+		res, perr := h(f.Params)
+		if perr != nil {
+			d.respondError(f.ID, perr.Code, perr.Message)
+			return
+		}
+		d.respond(f.ID, res)
+	}()
 }
 
 func defaultHello() map[string]any {
@@ -368,6 +370,94 @@ func TestClientConnectSnapshotHeartbeatAndEvents(t *testing.T) {
 	}
 	if _, err := client.Call(ctx, "targets.list", nil); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("Call after close = %v, want ErrNotConnected", err)
+	}
+}
+
+func TestClientHeartbeatSurvivesDaemonStallAndClosesOnTransportLoss(t *testing.T) {
+	d, tr := newFakeDaemon(t)
+	var delay atomic.Int64
+	delay.Store(int64(150 * time.Millisecond))
+	var hbCount atomic.Int32
+	d.setHandler("session.heartbeat", func(params json.RawMessage) (any, *ProtocolError) {
+		hbCount.Add(1)
+		if wait := time.Duration(delay.Load()); wait > 0 {
+			time.Sleep(wait)
+		}
+		return map[string]any{}, nil
+	})
+	var logMu sync.Mutex
+	var logs []string
+	closed := make(chan error, 1)
+	client := NewClient(ClientOptions{
+		Dial:              func(ctx context.Context) (Transport, error) { return tr, nil },
+		HeartbeatInterval: 20 * time.Millisecond,
+		Logf: func(msg string) {
+			logMu.Lock()
+			logs = append(logs, msg)
+			logMu.Unlock()
+		},
+		OnClosed: func(err error) { closed <- err },
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	// Let heartbeats miss the old 3-failure threshold (about 60ms here)
+	// while the daemon handler is slow to answer.
+	time.Sleep(140 * time.Millisecond)
+	if !client.Connected() {
+		t.Fatal("client closed a live session because heartbeats were unanswered")
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("OnClosed called during daemon stall: %v", err)
+	default:
+	}
+	if hbCount.Load() < 3 {
+		t.Fatalf("heartbeat attempts = %d, want >= 3 during stall", hbCount.Load())
+	}
+
+	delay.Store(0)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		logMu.Lock()
+		recovered := false
+		for _, line := range logs {
+			if strings.Contains(line, "heartbeat recovered") {
+				recovered = true
+				break
+			}
+		}
+		logMu.Unlock()
+		if recovered {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	logMu.Lock()
+	joined := strings.Join(logs, "\n")
+	logMu.Unlock()
+	if !strings.Contains(joined, "heartbeat recovered") {
+		t.Fatalf("heartbeats did not recover after daemon stall; logs=%q", joined)
+	}
+	if !client.Connected() {
+		t.Fatal("client disconnected after heartbeat recovery")
+	}
+
+	// Real transport loss still closes the session and fires OnClosed.
+	_ = d.server.Close()
+	select {
+	case err := <-closed:
+		if err == nil {
+			t.Fatal("OnClosed got nil error after transport loss")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnClosed not called after transport loss")
+	}
+	if client.Connected() {
+		t.Fatal("client still connected after transport loss")
 	}
 }
 

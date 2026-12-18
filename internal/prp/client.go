@@ -630,7 +630,7 @@ func (c *Client) TaskLogs(ctx context.Context, taskID string, sinceSeq int64) (*
 func (c *Client) heartbeatLoop(ctx context.Context, conn *Conn) {
 	ticker := time.NewTicker(c.hbInterval)
 	defer ticker.Stop()
-	failures := 0
+	unanswered := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -642,18 +642,47 @@ func (c *Client) heartbeatLoop(ctx context.Context, conn *Conn) {
 			_, err := conn.Call(hbCtx, "session.heartbeat", map[string]any{})
 			cancel()
 			if err == nil {
-				failures = 0
+				if unanswered > 0 {
+					c.logf("prp: heartbeat recovered after %d unanswered request(s)", unanswered)
+				}
+				unanswered = 0
 				continue
 			}
-			if ctx.Err() != nil || errors.Is(err, ErrClosed) || errors.Is(err, context.Canceled) {
+			if ctx.Err() != nil {
 				return
 			}
-			failures++
-			c.logf("prp: heartbeat failed (%d): %v", failures, err)
-			if failures >= 3 {
-				_ = conn.Close()
+			select {
+			case <-conn.Done():
+				return
+			default:
+			}
+			if errors.Is(err, ErrClosed) || errors.Is(err, context.Canceled) {
 				return
 			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				// prpd is single-threaded and can stall inside blocking
+				// on-device work (network or NTP checks) while the SSH
+				// transport stays up. Keep the control session alive and keep
+				// pinging so prpd handles a queued heartbeat when it resumes.
+				unanswered++
+				if unanswered == 1 {
+					c.logf("prp: heartbeat waiting for daemon response; keeping control session open: %v", err)
+				}
+				continue
+			}
+			var perr *ProtocolError
+			if errors.As(err, &perr) {
+				unanswered++
+				if unanswered == 1 {
+					c.logf("prp: heartbeat rejected by daemon; keeping control session open: %v", err)
+				}
+				continue
+			}
+			// A transport write failure means the link itself is gone; close
+			// the connection so OnClosed fires and the UI reconnects.
+			c.logf("prp: heartbeat write failed, closing control session: %v", err)
+			_ = conn.Close()
+			return
 		}
 	}
 }
