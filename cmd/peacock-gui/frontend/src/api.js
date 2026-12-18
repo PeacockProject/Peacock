@@ -172,6 +172,12 @@ export const PRPListFlavors = async () => {
   return real && typeof real === "object" ? real : null;
 };
 
+export const PRPProxyStatus = async () => {
+  const real = await callApp("PRPProxyStatus");
+  if (real && typeof real === "object") return real;
+  return { active: false, proxyUrl: "" };
+};
+
 export const PRPStartInstall = async (cfg) => {
   const cfgJSON = typeof cfg === "string" ? cfg : JSON.stringify(cfg || {});
   const real = await callApp("PRPStartInstall", cfgJSON);

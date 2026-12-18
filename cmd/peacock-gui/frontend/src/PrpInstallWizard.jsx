@@ -16,6 +16,7 @@ import {
   PRPReboot,
 } from "./api.js";
 import { errText, fmtLogTime } from "./util.js";
+import { forwardingActive, installNetworkState } from "./installFlow.js";
 
 const STEPS = ["Network", "Flavor and disk", "Confirm", "Install", "Done"];
 
@@ -88,6 +89,7 @@ export default function PrpInstallWizard({
   task,
   taskLogs,
   connected,
+  proxy,
   resources,
   activePrompt,
   flavorCatalog,
@@ -121,6 +123,7 @@ export default function PrpInstallWizard({
   const [rebootBusy, setRebootBusy] = React.useState(false);
   const [rebootErr, setRebootErr] = React.useState("");
   const [rebootDone, setRebootDone] = React.useState(false);
+  const autoSkippedNetworkRef = React.useRef(false);
 
   const uid = React.useId();
   const installTask = task && task.kind === "install" ? task : null;
@@ -140,6 +143,20 @@ export default function PrpInstallWizard({
       setStarting(false);
     }
   }, [taskId, taskState]);
+
+  const forwarding = forwardingActive(proxy);
+
+  /* When desktop internet forwarding is active, skip the network step on
+   * first arrival. Going back later still shows the forwarding status. */
+  React.useEffect(() => {
+    if (step > 0) {
+      autoSkippedNetworkRef.current = true;
+      return;
+    }
+    if (!forwarding || autoSkippedNetworkRef.current) return;
+    autoSkippedNetworkRef.current = true;
+    setStep(1);
+  }, [forwarding, step]);
 
   /* Refresh targets each time the flavor and disk step is shown. */
   React.useEffect(() => {
@@ -189,6 +206,7 @@ export default function PrpInstallWizard({
   })();
   const net = (state && state.network) || { connected: false };
   const netConnected = !!net.connected;
+  const netState = installNetworkState(net, forwarding);
   const deviceName = (state && state.device && state.device.name) || "This phone";
 
   async function retryFlavors() {
@@ -269,6 +287,7 @@ export default function PrpInstallWizard({
 
   function resetWizard() {
     if (onClearTask) onClearTask();
+    autoSkippedNetworkRef.current = false;
     setStep(0);
     setFlavor("");
     setDisk("");
@@ -344,24 +363,27 @@ export default function PrpInstallWizard({
     body = (
       <div className="wizard-body">
         <div className="wizard-head">
-          <h3 className="sub-title">Get your phone online</h3>
+          <h3 className="sub-title">
+            {netState.kind === "forwarding" ? "Internet is ready" : "Get your phone online"}
+          </h3>
           <p className="prose">
-            PeacockOS downloads its packages while it installs. Connect to Wi-Fi here, or
-            continue if the phone is already online another way.
+            {netState.kind === "forwarding"
+              ? "PeacockOS downloads its packages while it installs. This computer is forwarding its internet connection to the phone, so Wi-Fi is optional."
+              : "PeacockOS downloads its packages while it installs. Connect to Wi-Fi here, or continue if the phone is already online another way."}
           </p>
         </div>
 
-        {netConnected ? (
-          <p className="status-line">
-            <span className="badge ok">Connected</span>
-            <span>Connected to <strong>{net.ssid || "Wi-Fi"}</strong>.</span>
-          </p>
-        ) : (
+        <p className="status-line">
+          <span className={"badge" + (netState.kind === "offline" ? "" : " ok")}>
+            {netState.badge}
+          </span>
+          <span>{netState.detail}</span>
+        </p>
+        {netState.canUseWifi && (
           <React.Fragment>
-            <p className="status-line">
-              <span className="badge">Not connected</span>
-              <span>No Wi-Fi connection yet. You can connect now or skip this step.</span>
-            </p>
+            {netState.kind === "forwarding" && (
+              <p className="prose prose-sm">You can also connect the phone to Wi-Fi instead.</p>
+            )}
             <div className="actions">
               <Btn variant="secondary" disabled={scanning || !connected}
                 onClick={scanning ? undefined : runScan}>
@@ -436,6 +458,12 @@ export default function PrpInstallWizard({
             Pick the PeacockOS flavor to install and the disk to write it to.
           </p>
         </div>
+        {forwarding && !netConnected && (
+          <p className="status-line">
+            <span className="badge ok">Desktop internet</span>
+            <span>Install downloads use this computer&apos;s internet connection.</span>
+          </p>
+        )}
 
         {flavorCatalogError ? (
           <div className="alert is-error" role="alert">
@@ -544,7 +572,7 @@ export default function PrpInstallWizard({
           <div className="fact"><dt>Install to</dt><dd>{targetLabel || disk}</dd></div>
           <div className="fact">
             <dt>Network</dt>
-            <dd>{netConnected ? `Connected${net.ssid ? ` to ${net.ssid}` : ""}` : "Not connected yet"}</dd>
+            <dd>{netState.facts}</dd>
           </div>
           <div className="fact"><dt>First boot</dt><dd>Account, desktop and timezone</dd></div>
         </dl>

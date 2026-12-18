@@ -11,6 +11,7 @@ import {
   PRPDisconnect,
   PRPState,
   PRPTaskLogs,
+  PRPProxyStatus,
   CatalogFlavors,
   GetLog,
   onJSON,
@@ -64,6 +65,7 @@ export default function PrpDashboard({ device }) {
   const [connected, setConnected] = React.useState(false);
   const [connecting, setConnecting] = React.useState(true);
   const [connectErr, setConnectErr] = React.useState("");
+  const [proxy, setProxy] = React.useState({ active: false, proxyUrl: "" });
   const [closedMsg, setClosedMsg] = React.useState("");
   const [tab, setTab] = React.useState("install");
   const [flavorCatalog, setFlavorCatalog] = React.useState(null);
@@ -328,6 +330,32 @@ export default function PrpDashboard({ device }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /* Track the desktop-to-phone internet forwarding endpoint. It lives on the
+   * backend PRP client and can appear or disappear independently of state. */
+  React.useEffect(() => {
+    if (!connected) {
+      setProxy({ active: false, proxyUrl: "" });
+      return undefined;
+    }
+    let live = true;
+    const refresh = async () => {
+      try {
+        const st = await PRPProxyStatus();
+        if (!live) return;
+        const next = {
+          active: !!(st && st.active),
+          proxyUrl: (st && st.proxyUrl) || "",
+        };
+        setProxy((prev) => (
+          prev.active === next.active && prev.proxyUrl === next.proxyUrl ? prev : next
+        ));
+      } catch (_e) { /* status is best-effort; install still passes proxy server-side */ }
+    };
+    refresh();
+    const id = setInterval(refresh, 2000);
+    return () => { live = false; clearInterval(id); };
+  }, [connected]);
+
   /* Drop finished clock/package cards after a short while. */
   const resSig = resources.map((r) => r._key + ":" + r.status).join("|");
   React.useEffect(() => {
@@ -353,6 +381,7 @@ export default function PrpDashboard({ device }) {
   const capabilities = snapshot && snapshot.capabilities;
   const activePrompt = prompts.length > 0 ? prompts[0] : null;
   const waitingPrompts = Math.max(0, prompts.length - 1);
+  const forwardingOn = !!(proxy && proxy.active);
 
   const clearTask = () => {
     if (!task) return;
@@ -411,6 +440,18 @@ export default function PrpDashboard({ device }) {
                 ? "PRP recovery is running on this phone. Install PeacockOS, manage flavors, or open a terminal."
                 : "PeacockOS recovery is on this phone."}
             </p>
+            {connected && (
+              <p className="status-line">
+                <span className={"badge" + (forwardingOn ? " ok" : "")}>
+                  {forwardingOn ? "Desktop internet forwarding on" : "Desktop internet forwarding off"}
+                </span>
+                <span>
+                  {forwardingOn
+                    ? "Install downloads use this computer's internet. Phone Wi-Fi is optional."
+                    : "Install downloads use the phone's own network. Set up Wi-Fi when asked."}
+                </span>
+              </p>
+            )}
           </div>
         </div>
 
@@ -464,6 +505,7 @@ export default function PrpDashboard({ device }) {
             task={task}
             taskLogs={taskLogs}
             connected={connected}
+            proxy={proxy}
             resources={resources}
             activePrompt={activePrompt}
             flavorCatalog={flavorCatalog}
