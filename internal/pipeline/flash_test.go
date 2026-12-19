@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"peacock/internal/builder"
 )
 
 func TestWithDefaultTimeout(t *testing.T) {
@@ -83,5 +85,31 @@ func TestConfigureCmdCancelKillsProcessGroup(t *testing.T) {
 			t.Fatalf("child process %d survived process-group cancellation", pid)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestReuseInstalledFlashTools(t *testing.T) {
+	b := &builder.Builder{CacheDir: filepath.Join(t.TempDir(), "cache")}
+	root := flashChrootDir(b)
+	bin := filepath.Join(root, "usr", "bin")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"fastboot", "heimdall"} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("fixture"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", t.TempDir())
+	if got, err := EnsureFlashChroot(b); err != nil || got != root {
+		t.Fatalf("reuse tools: %s %v", got, err)
+	}
+}
+
+func TestFastbootProbeTimeoutScope(t *testing.T) {
+	for command, want := range map[string]bool{"getvar product": true, "oem installedos": true, "oem installedprp": true, "oem boot": false, "reboot recovery": false, "flash recovery file": false, "continue": false} {
+		if isFastbootProbe(strings.Fields("-s serial "+command)) != want {
+			t.Error(command)
+		}
 	}
 }

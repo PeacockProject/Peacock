@@ -610,7 +610,7 @@ func TestProbeMinkernelOEMUnsupportedLeavesUnchecked(t *testing.T) {
 		serials: []string{"MinKernel-msm8953"},
 		vars:    map[string]string{"product": "product: MinKernel\n"},
 		oems: map[string]string{
-			"installedprp": "FAILED (remote: 'unknown command')\nfastboot: error: Command failed\n",
+			"installedprp": "FAILED (remote: 'not implemented in stage0')\nfastboot: error: Command failed\n",
 			"installedos":  "FAILED (remote: 'unknown command')\nfastboot: error: Command failed\n",
 		},
 	}
@@ -621,6 +621,9 @@ func TestProbeMinkernelOEMUnsupportedLeavesUnchecked(t *testing.T) {
 	st := w.ProbeOnce(context.Background())
 	if st.Fastboot == nil || st.Fastboot.PRPChecked || st.Fastboot.OSChecked {
 		t.Fatalf("unknown command must leave status unchecked: %+v", st.Fastboot)
+	}
+	if !strings.Contains(st.Fastboot.PRPProbeError, "not implemented in stage0") || !strings.Contains(st.Fastboot.OSProbeError, "unknown command") {
+		t.Fatalf("lost remote diagnostics: %+v", st.Fastboot)
 	}
 	if st.Fastboot.PRPInstalled || st.Fastboot.OSInstalled || st.Error != "" {
 		t.Fatalf("unexpected flags/error: %+v", st)
@@ -661,6 +664,8 @@ func TestParseFastbootOEMHelpers(t *testing.T) {
 		{"bare payload", "prp-version=0.0.46\nOKAY [  0.001s]\n", true, "0.0.46", false, true},
 		{"crlf and spaces", "  (bootloader) prp-version = 0.0.46\r\nOKAY [ 0.001s]\r\n", true, "0.0.46", false, true},
 		{"unknown version", "(bootloader) prp-version=unknown\nOKAY [ 0.001s]\n", true, "", true, true},
+		{"empty marker", "prp-version=\nOKAY", true, "", true, true},
+		{"malformed marker", "prp-version=garbage", true, "", true, true},
 		{"invalid version", "(bootloader) prp-version=invalid\nOKAY [  0.001s]\n", true, "", true, true},
 		{"no marker", "FAILED (remote: 'no prp')\nfastboot: error: Command failed\n", false, "", false, true},
 		{"old firmware", "FAILED (remote: 'unknown command')\nfastboot: error: Command failed\n", false, "", false, false},
@@ -766,7 +771,7 @@ func TestSysfsMTPProbeVIDFallbackAndEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info == nil || info.MTPInterface || info.Manufacturer != "Samsung" || info.Product != "Galaxy S4" {
+	if info == nil || info.Minkernel || info.MTPInterface || info.Manufacturer != "Samsung" || info.Product != "Galaxy S4" {
 		t.Fatalf("info = %+v", info)
 	}
 
@@ -981,5 +986,85 @@ func TestProbeSkipFastbootHandsTransportToFlash(t *testing.T) {
 	skip = false
 	if st := w.ProbeOnce(context.Background()); st.State != StateFastboot || fb.devicesCalls != 1 {
 		t.Fatalf("fastboot probe state = %+v devicesCalls=%d", st, fb.devicesCalls)
+	}
+}
+
+func TestSysfsMinkernel(t *testing.T) {
+	for _, tc := range []struct{ product, serial, manufacturer string }{
+		{"MinKernel", "MinKernel-msm8953", "MinKernel"}, {"MimKermel23", "GUCINNG6FAVW99OR", ""}, {"OKAYMimKermel23", "mtk", ""}, {"", "MinKernel-ginkgo", ""}, {"", "", "MinKernel"},
+	} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "1-1", "idVendor"), "04e8")
+		for name, value := range map[string]string{"idVendor": "18d1", "idProduct": "4ee0", "product": tc.product, "serial": tc.serial, "manufacturer": tc.manufacturer} {
+			writeFile(t, filepath.Join(root, "1-9", name), value)
+		}
+		for name, value := range map[string]string{"bInterfaceClass": "ff", "bInterfaceSubClass": "42", "bInterfaceProtocol": "03"} {
+			writeFile(t, filepath.Join(root, "1-9:1.0", name), value)
+		}
+		info, err := probeMTPRoot(root)
+		if err != nil || info == nil || !info.Minkernel || info.MTPInterface || info.PID != "4ee0" {
+			t.Fatalf("%+v: %+v %v", tc, info, err)
+		}
+	}
+}
+
+func TestMinkernelUSBStatus(t *testing.T) {
+	for _, tc := range []struct{ serial, hint, want string }{
+		{"MinKernel-msm8953", "xiaomi-daisy", "xiaomi-daisy"}, {"MinKernel-ginkgo", "", "xiaomi-ginkgo"}, {"mtk", "samsung-jflte", ""},
+	} {
+		w := NewWatcher()
+		w.Catalog = func() *catalog.Catalog { return testMinkernelCatalog(t) }
+		w.MinkernelHint = func(string) string { return tc.hint }
+		w.MTP = &fakeMTP{info: &MTPInfo{Minkernel: true, Serial: tc.serial, VID: "2717"}}
+		w.Fastboot = &fakeFastboot{oems: map[string]string{"installedprp": "prp-version=0.0.45-1", "installedos": "os-installed=yes"}}
+		st := w.ProbeOnce(context.Background())
+		if st.State != StateMTP || st.MatchedPort != tc.want || st.Supported != (tc.want != "") || st.Fastboot == nil || st.Fastboot.PRPVersion != "0.0.45-1" || !st.Fastboot.OSInstalled {
+			t.Fatalf("%+v: %+v %+v", tc, st, st.Fastboot)
+		}
+		before := stateFingerprint(st)
+		st.MTP.Minkernel = false
+		if before == stateFingerprint(st) {
+			t.Fatal("missing USB flag")
+		}
+		st.MTP.Minkernel = true
+		w.SkipFastboot = func() bool { return true }
+		skipped := w.ProbeOnce(context.Background())
+		if skipped.Fastboot.PRPChecked || stateFingerprint(skipped) == before {
+			t.Fatal("expected distinct unchecked status")
+		}
+	}
+}
+
+func TestHostFastbootFirstPoll(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fastboot")
+	script := `#!/bin/sh
+case "$*" in
+  devices) echo "MinKernel-daisy fastboot" ;;
+  "-s MinKernel-daisy getvar product") echo "product: MinKernel" >&2 ;;
+  "-s MinKernel-daisy oem installedprp") echo "(bootloader) prp-version=0.0.47" >&2 ;;
+  "-s MinKernel-daisy oem installedos") echo "FAILED (remote: 'no bootable os')" >&2; exit 1 ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	p := &PipelineFastbootProbe{HostPath: path}
+	w := NewWatcher()
+	w.Fastboot = p
+	st, ok := w.Step(context.Background())
+	if !ok || st.Fastboot == nil || st.Fastboot.PRPVersion != "0.0.47" || !st.Fastboot.OSChecked || st.Fastboot.OSInstalled {
+		t.Fatalf("first poll %+v", st.Fastboot)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'no permissions fastboot'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	p.Root = func() (string, error) { called = true; return "", errNotReady }
+	if serials, err := p.Devices(context.Background()); !called || err != nil || len(serials) != 0 {
+		t.Fatalf("fallback: %t %v %v", called, serials, err)
+	}
+	if _, ok := p.hostQuery(context.Background(), "MinKernel-daisy", "getvar", "product"); ok {
+		t.Fatal("stale host serial")
 	}
 }

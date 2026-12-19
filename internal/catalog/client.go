@@ -212,6 +212,15 @@ func (c *Client) Refresh(ctx context.Context) (*Catalog, error) {
 	return cat, nil
 }
 
+// CachedCatalog verifies the on-disk device list without waiting for the mirror.
+func (c *Client) CachedCatalog() (*Catalog, error) {
+	data, err := c.readCache("devices.toml")
+	if err != nil {
+		return nil, err
+	}
+	return ParseCatalog(data)
+}
+
 // Catalog returns the in-memory catalog, refreshing it on first use.
 func (c *Client) Catalog(ctx context.Context) (*Catalog, error) {
 	c.mu.Lock()
@@ -231,18 +240,24 @@ func (c *Client) ImageIndex(ctx context.Context) (*ImageIndex, error) {
 	if idx != nil {
 		return idx, nil
 	}
-	data, _, err := c.fetchSigned(ctx, "images/index.toml")
+	idx, _, err := c.RefreshImageIndex(ctx)
+	return idx, err
+}
+
+// RefreshImageIndex revalidates the signed index and reports verified cache fallback.
+func (c *Client) RefreshImageIndex(ctx context.Context) (*ImageIndex, string, error) {
+	data, source, err := c.fetchSigned(ctx, "images/index.toml")
 	if data == nil {
-		return nil, err
+		return nil, source, err
 	}
 	parsed, err := ParseImageIndex(data)
 	if err != nil {
-		return nil, err
+		return nil, source, err
 	}
 	c.mu.Lock()
 	c.images = parsed
 	c.mu.Unlock()
-	return parsed, nil
+	return parsed, source, nil
 }
 
 // FlavorIndex fetches and verifies blueprints/<channel>/index.toml.

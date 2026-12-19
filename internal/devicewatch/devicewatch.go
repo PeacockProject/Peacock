@@ -41,6 +41,7 @@ const (
 
 // MTPInfo is the USB descriptor view of an MTP-mode device.
 type MTPInfo struct {
+	Minkernel    bool   `json:"minkernel"`
 	VID          string `json:"vid"`
 	PID          string `json:"pid"`
 	Manufacturer string `json:"manufacturer"`
@@ -215,7 +216,12 @@ func (w *Watcher) Step(ctx context.Context) (DeviceState, bool) {
 		w.pendingSince = now
 		w.pendingSet = true
 	}
-	if w.Debounce <= 0 || now.Sub(w.pendingSince) >= w.Debounce {
+	// An actual transport reply is enough to show a connected phone.
+	// Debounce disappearance, weak USB fallbacks and transient probe changes.
+	confirmed := cand.State == StatePRP || cand.State == StateADB ||
+		cand.State == StateADBUnauthorized || cand.State == StateFastboot
+	newDevice := !w.hasEmitted || w.last.State != cand.State || w.last.Serial != cand.Serial
+	if (confirmed && newDevice) || w.Debounce <= 0 || now.Sub(w.pendingSince) >= w.Debounce {
 		w.emittedFP = fp
 		w.last = cand
 		w.hasEmitted = true
@@ -354,19 +360,7 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 			// MinKernel fastboot can leave unsupported getvar keys hanging
 			// until timeout; product is all the hub needs to identify it.
 			if fb.Minkernel {
-				// Both probes are read-only and one-shot; failures (for
-				// example an older MinKernel without them) leave the flags
-				// false without failing the watcher tick. Keep the error on
-				// the fastboot snapshot so timeouts stay diagnosable.
-				var perr error
-				fb.PRPInstalled, fb.PRPVersion, fb.PRPVersionUnreadable, fb.PRPChecked, perr = w.probePRPInstall(ctx, timeout, serial)
-				if perr != nil {
-					fb.PRPProbeError = perr.Error()
-				}
-				fb.OSInstalled, fb.OSChecked, perr = w.probeOSInstall(ctx, timeout, serial)
-				if perr != nil {
-					fb.OSProbeError = perr.Error()
-				}
+				w.probeMinkernel(ctx, timeout, fb)
 			} else {
 				out, gerr = runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
 					return w.Fastboot.GetVar(c, serial, "unlocked")
@@ -406,6 +400,14 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 				Unlock:       UnlockUnknown,
 				MTP:          info,
 			}
+			// Keep USB discovery distinct from fastboot enumeration, but share
+			// the same status snapshot and fingerprint for both transports.
+			if info.Minkernel {
+				st.Fastboot = &FastbootInfo{Minkernel: true, Serial: info.Serial, Product: info.Product, Unlocked: UnlockUnknown}
+				if !skipFastboot && w.Fastboot != nil && info.Serial != "" {
+					w.probeMinkernel(ctx, timeout, st.Fastboot)
+				}
+			}
 			w.enrich(&st, "", "", "", info.VID)
 			return st
 		}
@@ -418,6 +420,23 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 	return st
 }
 
+func (w *Watcher) probeMinkernel(ctx context.Context, timeout time.Duration, fb *FastbootInfo) {
+	serial := fb.Serial
+	// Both probes are read-only and one-shot; failures (for
+	// example an older MinKernel without them) leave the flags
+	// false without failing the watcher tick. Keep the error on
+	// the fastboot snapshot so timeouts stay diagnosable.
+	var perr error
+	fb.PRPInstalled, fb.PRPVersion, fb.PRPVersionUnreadable, fb.PRPChecked, perr = w.probePRPInstall(ctx, timeout, serial)
+	if perr != nil {
+		fb.PRPProbeError = perr.Error()
+	}
+	fb.OSInstalled, fb.OSChecked, perr = w.probeOSInstall(ctx, timeout, serial)
+	if perr != nil {
+		fb.OSProbeError = perr.Error()
+	}
+}
+
 func (w *Watcher) probePRPInstall(ctx context.Context, timeout time.Duration, serial string) (bool, string, bool, bool, error) {
 	out, err := runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
 		return w.Fastboot.OEM(c, serial, "installedprp")
@@ -426,6 +445,9 @@ func (w *Watcher) probePRPInstall(ctx context.Context, timeout time.Duration, se
 		return false, "", false, false, fmt.Errorf("installedprp: %w", err)
 	}
 	installed, version, unreadable, reported := ParseFastbootPRPInstalled(out)
+	if !reported {
+		return false, "", false, false, probeReplyError("installedprp", out)
+	}
 	return installed, version, unreadable, reported, nil
 }
 
@@ -437,7 +459,20 @@ func (w *Watcher) probeOSInstall(ctx context.Context, timeout time.Duration, ser
 		return false, false, fmt.Errorf("installedos: %w", err)
 	}
 	installed, reported := ParseFastbootOSInstalled(out)
+	if !reported {
+		return false, false, probeReplyError("installedos", out)
+	}
 	return installed, reported, nil
+}
+
+// Fastboot returns remote failures as output because some FAIL replies
+// are valid negative probe answers. Preserve diagnostics for all others.
+func probeReplyError(command, out string) error {
+	reply := strings.TrimSpace(out)
+	if reply == "" {
+		reply = "empty fastboot response"
+	}
+	return fmt.Errorf("%s: %.512s", command, reply)
 }
 
 // runProbeCall enforces a hard wall-clock bound even if a probe backend
@@ -523,12 +558,19 @@ func (w *Watcher) enrich(st *DeviceState, codename, product, hardware, vid strin
 		matched = cat.Match(catalog.MatchInput{Codename: codename, Product: product, Hardware: hardware})
 	case StateFastboot:
 		if st.Fastboot != nil && st.Fastboot.Minkernel {
-			matched = w.matchMinkernelFastboot(cat, st)
+			matched = w.matchMinkernel(cat, st)
 		} else {
 			matched = cat.Match(catalog.MatchInput{Codename: codename, Product: product, Hardware: hardware})
 		}
 	case StateMTP:
-		matched = cat.Match(catalog.MatchInput{USBVID: vid})
+		if st.MTP != nil && st.MTP.Minkernel {
+			matched = w.matchMinkernel(cat, st)
+			if matched != nil {
+				st.Model = matched.Name
+			}
+		} else {
+			matched = cat.Match(catalog.MatchInput{USBVID: vid})
+		}
 	default:
 		return
 	}
@@ -559,13 +601,13 @@ func (w *Watcher) enrich(st *DeviceState, codename, product, hardware, vid strin
 	}
 }
 
-// matchMinkernelFastboot resolves a MinKernel fastboot device to a catalog
+// matchMinkernel resolves a MinKernel fastboot device to a catalog
 // port. The MinKernel product string is the same across models, so it cannot
 // match by codename directly. A serial-derived codename (QCOM's
 // MinKernel-ginkgo) is checked first, then the port remembered from the flash
 // that put the phone into MinKernel. Both paths require a catalog entry whose
 // bootloader kind is minkernel.
-func (w *Watcher) matchMinkernelFastboot(cat *catalog.Catalog, st *DeviceState) *catalog.Device {
+func (w *Watcher) matchMinkernel(cat *catalog.Catalog, st *DeviceState) *catalog.Device {
 	if cat == nil {
 		return nil
 	}
@@ -592,7 +634,7 @@ func stateFingerprint(s DeviceState) string {
 	fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|%s|%s|%t|%s",
 		s.State, s.Serial, s.Manufacturer, s.Model, s.Codename, s.AndroidVersion, s.Unlock, s.MatchedPort, s.Supported, s.Error)
 	if s.MTP != nil {
-		fmt.Fprintf(&b, "|mtp:%s:%s:%t", s.MTP.VID, s.MTP.PID, s.MTP.MTPInterface)
+		fmt.Fprintf(&b, "|mtp:%s:%s:%t:%t", s.MTP.VID, s.MTP.PID, s.MTP.MTPInterface, s.MTP.Minkernel)
 	}
 	if s.Fastboot != nil {
 		fmt.Fprintf(&b, "|fb:%s:%s:%s:%t", s.Fastboot.Serial, s.Fastboot.Product, s.Fastboot.Unlocked, s.Fastboot.Minkernel)

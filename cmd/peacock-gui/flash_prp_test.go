@@ -293,3 +293,69 @@ func TestWaitFastbootMinkernelQueriesProductEveryPoll(t *testing.T) {
 		t.Fatal("wait did not query product for non-MinKernel serial")
 	}
 }
+
+func TestMinKernelActionGuards(t *testing.T) {
+	a := newFlashGuardApp(t)
+	const port = "xiaomi-daisy"
+	for _, action := range []func(string) error{a.ContinueMinkernelBoot, a.RebootPRPRecovery} {
+		a.flashTasks["busy"] = func() {}
+		if err := action(port); err == nil || !strings.Contains(err.Error(), "already running") {
+			t.Fatal(err)
+		}
+		delete(a.flashTasks, "busy")
+		for _, st := range []devicewatch.DeviceState{
+			{State: "adb", MatchedPort: port},
+			{State: "fastboot", MatchedPort: port, Fastboot: &devicewatch.FastbootInfo{Serial: "stock"}},
+			{State: "fastboot", MatchedPort: "legacy-phone", Fastboot: &devicewatch.FastbootInfo{Serial: "usb", Minkernel: true}},
+			{State: "mtp", MatchedPort: "minkernel-no-part", MTP: &devicewatch.MTPInfo{Serial: "usb", Minkernel: true}},
+		} {
+			a.deviceState = st
+			target := port
+			if st.MatchedPort == "legacy-phone" {
+				target = st.MatchedPort
+			}
+			if err := action(target); err == nil || a.flashBusy() {
+				t.Fatalf("%+v: %v", st, err)
+			}
+		}
+	}
+	a.deviceState = devicewatch.DeviceState{State: "mtp", MatchedPort: port, MTP: &devicewatch.MTPInfo{Serial: "usb", Minkernel: true}, Fastboot: &devicewatch.FastbootInfo{Serial: "usb", Minkernel: true, OSChecked: true, PRPChecked: true, PRPInstalled: true, PRPVersion: "0.0.45-1"}}
+	if err := a.ContinueMinkernelBoot(port); err == nil || !strings.Contains(err.Error(), "no bootable") || a.flashBusy() {
+		t.Fatal(err)
+	}
+	if _, err := a.StartFlashMinkernel(port); err == nil || strings.Contains(err.Error(), "debugging") || !strings.Contains(err.Error(), "already running") {
+		t.Fatal(err)
+	}
+	info := a.GetPRPRecoveryInfo("")
+	if info.Status != "unavailable" || info.InstalledVersion != "0.0.45-1" || info.Error == "" {
+		t.Fatal(info)
+	}
+}
+
+func TestPRPRecoveryStatus(t *testing.T) {
+	info := PRPRecoveryInfo{LatestVersion: "0.0.47-1"}
+	check := func(want string) {
+		t.Helper()
+		if info.classify() != want {
+			t.Fatalf("%+v: want %s", info, want)
+		}
+	}
+	check("unknown")
+	info.PRPChecked = true
+	check("not_installed")
+	info.Installed = true
+	check("unreadable")
+	info.InstalledVersion = "0.0.45-1"
+	check("outdated")
+	info.InstalledVersion = "0.0.47"
+	check("current")
+	info.InstalledVersion = "0.0.47-1"
+	info.LatestVersion = "0.0.47-2"
+	check("outdated")
+	info.LatestVersion = "0.0.47-1"
+	check("current")
+	info.InstalledVersion = "0.0.48-1"
+	check("current")
+	info.VersionUnreadable = true
+	check("unreadable")
+}

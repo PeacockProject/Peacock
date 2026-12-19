@@ -67,14 +67,14 @@ func EnsureFlashChroot(b *builder.Builder) (string, error) {
 	host := builder.HostArchString()
 	root := flashChrootDir(b)
 
-	if fileExists(filepath.Join(root, "usr", "bin", "fastboot")) &&
-		fileExists(filepath.Join(root, "usr", "bin", "heimdall")) {
+	if fileExistsFile(filepath.Join(root, "usr", "bin", "fastboot")) &&
+		fileExistsFile(filepath.Join(root, "usr", "bin", "heimdall")) {
 		return root, nil
 	}
 
 	// 1. Lay down the Alpine base from the minirootfs tarball (~3 MB) unless
 	//    the chroot already is one.
-	if !fileExists(filepath.Join(root, "etc", "alpine-release")) {
+	if !fileExistsFile(filepath.Join(root, "etc", "alpine-release")) {
 		runner.Logln("Provisioning minimal Alpine flash chroot...")
 		tarball, err := b.Download(alpineMinirootfsURL(host), "")
 		if err != nil {

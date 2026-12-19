@@ -307,10 +307,10 @@ func TestFlashUnsupportedMethod(t *testing.T) {
 
 func TestParseFastbootDevices(t *testing.T) {
 	out := []byte("SERIAL1\tfastboot\nSERIAL2 fastboot\nnoise\nSER3\tbootloader\n")
-	got := parseFastbootDevices(out)
+	got := ParseFastbootDevices(out)
 	want := []string{"SERIAL1", "SERIAL2"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("parseFastbootDevices = %v, want %v", got, want)
+		t.Fatalf("ParseFastbootDevices = %v, want %v", got, want)
 	}
 }
 
@@ -623,5 +623,41 @@ func TestFlashLegacyRebootFallbackPreserved(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(logs, "\n"), "trying plain reboot") {
 		t.Fatalf("logs = %v", logs)
+	}
+}
+
+func TestMinKernelBoot(t *testing.T) {
+	for _, tc := range []struct {
+		product     string
+		recovery    bool
+		args, reply string
+		fail        bool
+	}{
+		{"MinKernel", true, "reboot recovery", "OKAY", false},
+		{"MimKermel23", true, "reboot recovery", "OKAY", false},
+		{"MinKernel", false, "oem boot", "OKAY", false},
+		{"OKAYMimKermel23", false, "continue", "OKAY", false},
+		{"Android", false, "", "", true},
+		{"MinKernel", true, "reboot recovery", "FAILED (remote: bad target)", true},
+		{"MinKernel", false, "oem boot", "not allowed", true},
+		{"MimKermel23", false, "continue", "FAIL", true},
+	} {
+		r := &fakeToolRunner{respond: func(ctx context.Context, tool string, args []string) ([]byte, []byte, error) {
+			if args[2] == "getvar" {
+				return nil, []byte("product: " + tc.product), nil
+			}
+			return nil, []byte(tc.reply), nil
+		}}
+		err := minKernelBoot(context.Background(), r, "serial", tc.recovery)
+		if (err != nil) != tc.fail || !r.has("fastboot", "-s", "serial", "getvar", "product") {
+			t.Fatalf("%+v: %v %+v", tc, err, r.calls)
+		}
+		if tc.args == "" {
+			if len(r.calls) != 1 {
+				t.Fatal(r.calls)
+			}
+		} else if len(r.calls) != 2 || !r.has("fastboot", strings.Fields("-s serial "+tc.args)...) {
+			t.Fatal(r.calls)
+		}
 	}
 }

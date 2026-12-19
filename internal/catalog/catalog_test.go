@@ -273,6 +273,9 @@ func TestClientRefreshCacheFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(cached): %v", err)
 	}
+	if cached, err := c2.CachedCatalog(); err != nil || len(cached.Devices) != 3 {
+		t.Fatalf("startup cache: %v %v", cached, err)
+	}
 	cat2, err := c2.Refresh(context.Background())
 	if err != nil {
 		t.Fatalf("Refresh(cached): %v", err)
@@ -291,6 +294,9 @@ func TestClientRefreshCacheFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	c3, _ := New(Options{BaseURL: srv.URL, Channel: "edge", CacheDir: cache, PubKeyPath: key.pubPath})
+	if _, err := c3.CachedCatalog(); err == nil {
+		t.Fatal("startup accepted tampered cache")
+	}
 	if _, err := c3.Refresh(context.Background()); err == nil {
 		t.Fatal("expected tampered cache to fail")
 	}
@@ -467,13 +473,59 @@ name = "Debian"
 }
 
 func TestCompareVersions(t *testing.T) {
-	if compareVersions("0.0.10-1", "0.0.9-1") <= 0 {
+	if CompareVersions("0.0.10-1", "0.0.9-1") <= 0 {
 		t.Fatal("0.0.10-1 should sort after 0.0.9-1")
 	}
-	if compareVersions("1.0", "1.0") != 0 {
+	if CompareVersions("1.0", "1.0") != 0 {
 		t.Fatal("equal versions compared non-zero")
 	}
-	if compareVersions("1.2", "1.10") >= 0 {
+	if CompareVersions("1.2", "1.10") >= 0 {
 		t.Fatal("1.2 should sort before 1.10")
+	}
+}
+
+type imageTransport func(*http.Request) (*http.Response, error)
+
+func (f imageTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRefreshImageIndex(t *testing.T) {
+	key := newTestKey(t)
+	version := "0.0.45-1"
+	transport := imageTransport(func(r *http.Request) (*http.Response, error) {
+		if version == "" {
+			return nil, fmt.Errorf("offline")
+		}
+		data := fmt.Sprintf("[[image]]\nkind='prp'\ndevice='xiaomi-daisy'\nversion='%s'\narch='aarch64'\nfile='recovery.img'\nsha256='test'\n", version)
+		rr := httptest.NewRecorder()
+		switch r.URL.Path {
+		case "/edge/images/index.toml":
+			rr.WriteString(data)
+		case "/edge/images/index.toml.sig":
+			rr.WriteString(key.sign([]byte(data), "test"))
+		default:
+			t.Fatalf("unexpected request %s", r.URL)
+		}
+		return rr.Result(), nil
+	})
+	c, err := New(Options{HTTPClient: &http.Client{Transport: transport}, CacheDir: t.TempDir(), PubKeyPath: key.pubPath, Channel: "edge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	old, err := c.ImageIndex(ctx)
+	if err != nil || old.Images[0].Version != version {
+		t.Fatal(old, err)
+	}
+	version = "0.0.47-1"
+	for _, want := range []string{"network", "cache"} {
+		idx, source, err := c.RefreshImageIndex(ctx)
+		if err != nil || source != want || idx.Images[0].Version != "0.0.47-1" {
+			t.Fatal(idx, source, err)
+		}
+		cached, err := c.ImageIndex(ctx)
+		if err != nil || cached != idx {
+			t.Fatal(cached, err)
+		}
+		version = ""
 	}
 }

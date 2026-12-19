@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"peacock/internal/adb"
@@ -24,8 +23,6 @@ import (
 	"peacock/internal/pipeline"
 	"peacock/internal/prp"
 )
-
-var flashProvisionOnce sync.Once
 
 // initDeviceServices builds the catalog client, bootstraps the watcher and
 // kicks off catalog refresh + flash chroot provisioning in the background.
@@ -40,6 +37,13 @@ func (a *App) initDeviceServices() {
 		a.catalogMu.Lock()
 		a.catalogClient = client
 		a.catalogMu.Unlock()
+		// Use only verified device metadata for the first match while the
+		// network refresh runs independently.
+		if cached, err := client.CachedCatalog(); err == nil {
+			a.catalogMu.Lock()
+			a.catalogData = cached
+			a.catalogMu.Unlock()
+		}
 		go a.RefreshCatalog()
 	}
 
@@ -52,7 +56,11 @@ func (a *App) initDeviceServices() {
 
 	w := devicewatch.NewWatcher()
 	w.ADB = &devicewatch.ADBClientProbe{Get: a.adbProbeClient}
-	w.Fastboot = &devicewatch.PipelineFastbootProbe{Root: a.fastbootRootForProbe}
+	hostFastboot, lookupErr := exec.LookPath("fastboot")
+	if lookupErr != nil {
+		hostFastboot = ""
+	}
+	w.Fastboot = &devicewatch.PipelineFastbootProbe{Root: a.fastbootRootForProbe, HostPath: hostFastboot}
 	w.PRP = devicewatch.NewNetProbe()
 	w.MTP = devicewatch.NewSysfsMTPProbe()
 	w.Catalog = a.currentCatalog
@@ -61,8 +69,8 @@ func (a *App) initDeviceServices() {
 	w.SkipFastboot = a.flashBusy
 	w.OnState = a.onDeviceState
 	w.ProbeTimeout = 2 * time.Second
-	w.Interval = time.Second
-	w.Debounce = 700 * time.Millisecond
+	w.Interval = 500 * time.Millisecond
+	w.Debounce = 450 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
 	a.watcherCancel = cancel
@@ -167,11 +175,11 @@ func (a *App) onFlashRootReady(root string) {
 
 func (a *App) provisionFlasherAsync() {
 	a.setFlashProvisionError("")
-	if _, err := ensureFlasher(); err != nil {
+	root, err := ensureFlasher()
+	if err != nil {
 		a.setFlashProvisionError(err.Error())
 		return
 	}
-	root := flasherRootIfReady()
 	if root != "" {
 		a.onFlashRootReady(root)
 	}
@@ -191,26 +199,19 @@ func (a *App) flashProvisionError() string {
 
 // flasherRootIfReady returns the cached flash chroot root without blocking.
 func flasherRootIfReady() string {
-	flashMu.Lock()
+	if !flashMu.TryLock() {
+		return ""
+	}
 	defer flashMu.Unlock()
 	return flashRootCache
 }
 
-// fastbootRootForProbe returns the cached flash chroot root or triggers
-// background provisioning. PipelineFastbootProbe treats the error as "no
-// fastboot device yet".
+// fastbootRootForProbe checks readiness without waiting for startup provisioning.
 func (a *App) fastbootRootForProbe() (string, error) {
 	if root := flasherRootIfReady(); root != "" {
 		return root, nil
 	}
-	go a.provisionFlasherOnce()
 	return "", fmt.Errorf("flash chroot not provisioned yet")
-}
-
-func (a *App) provisionFlasherOnce() {
-	flashProvisionOnce.Do(func() {
-		a.provisionFlasherAsync()
-	})
 }
 
 func (a *App) prpDetailsForWatcher() *devicewatch.PRPInfo {

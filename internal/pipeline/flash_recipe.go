@@ -105,8 +105,26 @@ type chrootToolRunner struct {
 	root string
 }
 
+func isFastbootProbe(args []string) bool {
+	if len(args) != 4 || args[0] != "-s" {
+		return false
+	}
+	return args[2] == "getvar" || (args[2] == "oem" && (args[3] == "installedprp" || args[3] == "installedos"))
+}
+
 func (r *chrootToolRunner) Run(ctx context.Context, tool string, args ...string) ([]byte, []byte, error) {
-	argv := append([]string{"chroot", r.root, "/usr/bin/" + tool}, args...)
+	argv := []string{"chroot", r.root}
+	// sudo may put its privileged child in a different process group.
+	// Give read-only probes their own deadline inside Alpine so a missing
+	// device cannot leave fastboot waiting after the watcher times out.
+	if tool == "fastboot" && isFastbootProbe(args) {
+		if deadline, ok := ctx.Deadline(); ok {
+			seconds := max(1, (time.Until(deadline)+time.Second-1)/time.Second)
+			argv = append(argv, "/bin/busybox", "timeout", "-s", "KILL", fmt.Sprint(int64(seconds)))
+		}
+	}
+	argv = append(argv, "/usr/bin/"+tool)
+	argv = append(argv, args...)
 	cmd := exec.CommandContext(ctx, "sudo", argv...)
 	configureCmdCancel(cmd)
 	var out, errBuf bytes.Buffer
@@ -130,10 +148,11 @@ func FastbootDevices(ctx context.Context, root string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fastboot devices: %w (%s)", err, strings.TrimSpace(string(append(out, errb...))))
 	}
-	return parseFastbootDevices(out), nil
+	return ParseFastbootDevices(out), nil
 }
 
-func parseFastbootDevices(out []byte) []string {
+// ParseFastbootDevices returns serials from fastboot devices output.
+func ParseFastbootDevices(out []byte) []string {
 	var serials []string
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
@@ -780,4 +799,56 @@ func combinedOut(out, errb []byte) string {
 		return string(errb)
 	}
 	return string(out) + "\n" + string(errb)
+}
+
+// MinKernelBoot verifies the selected USB target and sends one explicit boot
+// request. Never retry a failed recovery request as a system reboot.
+func MinKernelBoot(ctx context.Context, root, serial string, recovery bool) error {
+	if strings.TrimSpace(serial) == "" {
+		return errors.New("missing MinKernel serial")
+	}
+	cleanup, err := mountUSB(root)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	return minKernelBoot(ctx, &chrootToolRunner{root: root}, serial, recovery)
+}
+
+var fastbootFailure = regexp.MustCompile(`(?i)\b(fail(ed|ure)?|bad|not allowed)\b`)
+
+func minKernelBoot(ctx context.Context, r toolRunner, serial string, recovery bool) error {
+	run := func(timeout time.Duration, args ...string) (string, error) {
+		call, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		out, stderr, err := r.Run(call, "fastboot", append([]string{"-s", serial}, args...)...)
+		reply := strings.TrimSpace(combinedOut(out, stderr))
+		if call.Err() != nil {
+			err = call.Err()
+		}
+		if err == nil && fastbootFailure.MatchString(reply) {
+			err = errors.New("command rejected")
+		}
+		if err != nil {
+			return "", fmt.Errorf("fastboot %s: %w (%s)", strings.Join(args, " "), err, reply)
+		}
+		return reply, nil
+	}
+	reply, err := run(fastbootProbeTimeout, "getvar", "product")
+	if err != nil {
+		return fmt.Errorf("cannot verify MinKernel, reconnect and retry: %w", err)
+	}
+	product := minkernel.ParseFastbootProduct(reply)
+	if !minkernel.IsProduct(product) {
+		return errors.New("cannot confirm MinKernel fastboot product, reconnect and retry")
+	}
+	switch {
+	case recovery:
+		_, err = run(fastbootRebootTimeout, "reboot", "recovery")
+	case minkernel.IsMTKProduct(product):
+		_, err = run(fastbootRebootTimeout, "continue")
+	default:
+		_, err = run(fastbootRebootTimeout, "oem", "boot")
+	}
+	return err
 }

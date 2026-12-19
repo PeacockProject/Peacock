@@ -4,8 +4,10 @@ package devicewatch
 
 import (
 	"context"
+	"os/exec"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
 	"peacock/internal/adb"
 	"peacock/internal/pipeline"
@@ -40,10 +42,13 @@ func (p *ADBClientProbe) Props(ctx context.Context, serial string) (map[string]s
 	return c.Props(ctx, serial)
 }
 
-// PipelineFastbootProbe runs fastboot inside the flash chroot. Root returns
-// the chroot root or an error while the flasher is not provisioned yet.
+// PipelineFastbootProbe prefers unprivileged host fastboot for discovery
+// and read-only queries. Only use it for serials enumerated successfully
+// on this pass. USB permission failures fall back to the flash chroot.
 type PipelineFastbootProbe struct {
-	Root func() (string, error)
+	Root       func() (string, error)
+	HostPath   string
+	hostSerial atomic.Pointer[string]
 }
 
 func (p *PipelineFastbootProbe) root() (string, error) {
@@ -60,6 +65,22 @@ type probeError string
 func (e probeError) Error() string { return string(e) }
 
 func (p *PipelineFastbootProbe) Devices(ctx context.Context) ([]string, error) {
+	if p.HostPath != "" {
+		p.hostSerial.Store(nil)
+		out, err := exec.CommandContext(ctx, p.HostPath, "devices").CombinedOutput()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil && !strings.Contains(strings.ToLower(string(out)), "no permissions") {
+			serials := pipeline.ParseFastbootDevices(out)
+			if len(serials) > 0 {
+				p.hostSerial.Store(&serials[0])
+			}
+			if len(serials) > 0 || len(strings.TrimSpace(string(out))) == 0 {
+				return serials, nil
+			}
+		}
+	}
 	root, err := p.root()
 	if err != nil {
 		return nil, nil // not provisioned yet: treat as no fastboot device
@@ -73,7 +94,24 @@ func (p *PipelineFastbootProbe) Devices(ctx context.Context) ([]string, error) {
 	return serials, nil
 }
 
+// Negative OEM answers (e.g. "no prp") are fastboot failures with useful
+// output. Keep them for the parser, as the chroot implementation does.
+func (p *PipelineFastbootProbe) hostQuery(ctx context.Context, serial, verb, arg string) (string, bool) {
+	selected := p.hostSerial.Load()
+	if selected == nil || *selected != serial {
+		return "", false
+	}
+	out, err := exec.CommandContext(ctx, p.HostPath, "-s", serial, verb, arg).CombinedOutput()
+	if ctx.Err() != nil {
+		return "", true
+	}
+	return string(out), err == nil || (len(out) > 0 && !strings.Contains(strings.ToLower(string(out)), "permission"))
+}
+
 func (p *PipelineFastbootProbe) GetVar(ctx context.Context, serial, key string) (string, error) {
+	if out, ok := p.hostQuery(ctx, serial, "getvar", key); ok {
+		return out, ctx.Err()
+	}
 	root, err := p.root()
 	if err != nil {
 		return "", err
@@ -83,6 +121,9 @@ func (p *PipelineFastbootProbe) GetVar(ctx context.Context, serial, key string) 
 
 // OEM runs a MinKernel `fastboot oem <command>` probe.
 func (p *PipelineFastbootProbe) OEM(ctx context.Context, serial, command string) (string, error) {
+	if out, ok := p.hostQuery(ctx, serial, "oem", command); ok {
+		return out, ctx.Err()
+	}
 	root, err := p.root()
 	if err != nil {
 		return "", err
@@ -119,7 +160,8 @@ func ParseFastbootUnlocked(out string) string {
 }
 
 var (
-	fastbootPRPPayloadRe = regexp.MustCompile(`(?im)\bprp-version\s*=\s*([^\s\r\n]+)`)
+	fastbootPRPVersionRe = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)+(?:[-+~._]?[a-zA-Z0-9]+)*$`)
+	fastbootPRPPayloadRe = regexp.MustCompile(`(?im)\bprp-version[ \t]*=[ \t]*([^\s\r\n]*)`)
 	fastbootPRPAbsentRe  = regexp.MustCompile(`(?im)^\s*FAILED\s*\(\s*remote:\s*['"]?no prp['"]?\s*\)`)
 	fastbootOSPayloadRe  = regexp.MustCompile(`(?im)\bos-installed\s*=\s*yes\b`)
 	fastbootOSAbsentRe   = regexp.MustCompile(`(?im)^\s*FAILED\s*\(\s*remote:\s*['"]?(?:no bootable os|peacock_boot not found)['"]?\s*\)`)
@@ -136,7 +178,7 @@ var (
 func ParseFastbootPRPInstalled(out string) (installed bool, version string, unreadable bool, reported bool) {
 	if m := fastbootPRPPayloadRe.FindStringSubmatch(out); len(m) == 2 {
 		version = strings.TrimSpace(m[1])
-		if strings.EqualFold(version, "unknown") || strings.EqualFold(version, "invalid") {
+		if !fastbootPRPVersionRe.MatchString(version) {
 			return true, "", true, true
 		}
 		return true, version, false, true

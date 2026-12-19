@@ -267,6 +267,9 @@ func (a *App) StartFlashMinkernel(port string) (string, error) {
 	if st.State == devicewatch.StatePRP {
 		return "", errors.New("the phone is already in PRP recovery; install PeacockOS from the PRP dashboard")
 	}
+	if st.State == devicewatch.StateMTP && st.MTP != nil && st.MTP.Minkernel {
+		return "", errors.New("MinKernel is already running, use the PRP recovery options on the device screen")
+	}
 	if st.State == devicewatch.StateFastboot && st.Fastboot != nil &&
 		(st.Fastboot.Minkernel || minkernel.IsProduct(st.Fastboot.Product) || minkernel.IsSerial(st.Fastboot.Serial)) {
 		return "", errors.New("MinKernel is already running on this phone; install PRP recovery instead")
@@ -486,6 +489,10 @@ func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.
 		fail(errors.New("approve the USB debugging prompt on the phone, then retry"))
 		return
 	case state.State == devicewatch.StateMTP:
+		if state.MTP != nil && state.MTP.Minkernel {
+			fail(errors.New("MinKernel is already running, use the PRP recovery options on the device screen"))
+			return
+		}
 		fail(errors.New("turn on USB debugging in Developer options so Peacock can restart the phone into fastboot, then retry"))
 		return
 	case state.State == devicewatch.StatePRP:

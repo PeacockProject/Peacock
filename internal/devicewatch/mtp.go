@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"peacock/internal/minkernel"
 )
 
 // AndroidVendorVIDs maps common OEM USB vendor ids to display names.
@@ -46,16 +48,6 @@ type SysfsMTPProbe struct {
 // NewSysfsMTPProbe returns a probe rooted at the standard sysfs path.
 func NewSysfsMTPProbe() *SysfsMTPProbe {
 	return &SysfsMTPProbe{Root: "/sys/bus/usb/devices"}
-}
-
-type usbDevice struct {
-	name         string
-	vid          string
-	pid          string
-	manufacturer string
-	product      string
-	serial       string
-	hasMTP       bool
 }
 
 func (p *SysfsMTPProbe) Probe(ctx context.Context) (*MTPInfo, error) {
@@ -94,7 +86,7 @@ func probeMTPRoot(root string) (*MTPInfo, error) {
 		}
 	}
 
-	var weak *usbDevice
+	var fallback *MTPInfo
 	for _, e := range entries {
 		name := e.Name()
 		if strings.Contains(name, ":") {
@@ -109,51 +101,32 @@ func probeMTPRoot(root string) (*MTPInfo, error) {
 			continue
 		}
 		pid := strings.ToLower(readTrimmed(filepath.Join(dir, "idProduct")))
-		dev := &usbDevice{
-			name:         name,
-			vid:          vid,
-			pid:          pid,
-			manufacturer: readTrimmed(filepath.Join(dir, "manufacturer")),
-			product:      readTrimmed(filepath.Join(dir, "product")),
-			serial:       readTrimmed(filepath.Join(dir, "serial")),
+		dev := &MTPInfo{
+			VID: vid, PID: pid, MTPInterface: mtpInterfaces[name],
+			Manufacturer: readTrimmed(filepath.Join(dir, "manufacturer")),
+			Product:      readTrimmed(filepath.Join(dir, "product")),
+			Serial:       readTrimmed(filepath.Join(dir, "serial")),
+		}
+		dev.Minkernel = minkernel.IsProduct(dev.Product) || minkernel.IsSerial(dev.Serial) ||
+			strings.EqualFold(dev.Manufacturer, "MinKernel")
+		if dev.Minkernel {
+			return dev, nil
 		}
 		vendorName, knownVendor := AndroidVendorVIDs[vid]
-		mtpStrong := mtpInterfaces[name]
-		if !mtpStrong && !knownVendor {
+		if !dev.MTPInterface && !knownVendor {
 			continue
 		}
-		if dev.manufacturer == "" {
-			dev.manufacturer = vendorName
+		if dev.Manufacturer == "" {
+			dev.Manufacturer = vendorName
 		}
-		if dev.product == "" {
-			dev.product = dev.manufacturer + " Android device"
+		if dev.Product == "" {
+			dev.Product = dev.Manufacturer + " Android device"
 		}
-		dev.hasMTP = mtpStrong
-		if mtpStrong {
-			return &MTPInfo{
-				VID:          dev.vid,
-				PID:          dev.pid,
-				Manufacturer: dev.manufacturer,
-				Product:      dev.product,
-				Serial:       dev.serial,
-				MTPInterface: true,
-			}, nil
-		}
-		if weak == nil {
-			weak = dev
+		if fallback == nil || (dev.MTPInterface && !fallback.MTPInterface) {
+			fallback = dev
 		}
 	}
-	if weak != nil {
-		return &MTPInfo{
-			VID:          weak.vid,
-			PID:          weak.pid,
-			Manufacturer: weak.manufacturer,
-			Product:      weak.product,
-			Serial:       weak.serial,
-			MTPInterface: false,
-		}, nil
-	}
-	return nil, nil
+	return fallback, nil
 }
 
 func isDir(path string) bool {

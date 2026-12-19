@@ -83,7 +83,7 @@ func (idx *ImageIndex) Resolve(kind, device, arch string) (*Image, error) {
 	}
 	bestVersion := matches[0].Version
 	for _, m := range matches[1:] {
-		if compareVersions(m.Version, bestVersion) > 0 {
+		if CompareVersions(m.Version, bestVersion) > 0 {
 			bestVersion = m.Version
 		}
 	}
@@ -105,8 +105,8 @@ func (idx *ImageIndex) Resolve(kind, device, arch string) (*Image, error) {
 	return &chosen, nil
 }
 
-// compareVersions compares dotted/dashed version strings numerically.
-func compareVersions(a, b string) int {
+// CompareVersions compares dotted/dashed version strings numerically.
+func CompareVersions(a, b string) int {
 	as, bs := versionTokens(a), versionTokens(b)
 	n := len(as)
 	if len(bs) > n {
