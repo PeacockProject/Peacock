@@ -73,6 +73,7 @@ export function fastbootInstallStatus(fastboot) {
 
 export function flashWorkflowTitle(flash) {
   const f = flash || {};
+  if (f.stage === "minkernel-update") return f.done ? "MinKernel updated" : "Updating MinKernel";
   if (f.done) return f.stage === "minkernel" ? "MinKernel flashed" : "PRP recovery flashed";
   if (f.phase === "wait") return f.message || "Waiting for phone restart";
   if (f.stage === "minkernel") return "MinKernel flash in progress";
@@ -82,6 +83,7 @@ export function flashWorkflowTitle(flash) {
 export function actionableFlashError(message, stage) {
   const m = String(message || "");
   const l = m.toLowerCase();
+  if (stage === "minkernel-update") return m;
   const mk = stage === "minkernel";
   if (!l) return "";
   if (l.includes("cancelled") || l.includes("canceled")) {

@@ -127,6 +127,12 @@ export const StartFlashPRP = async (port, method) => {
   throw new Error("The desktop backend isn't available.");
 };
 
+export async function StartUpdateMinkernel(port, installed, latest) {
+  const id = await callApp("StartUpdateMinkernel", port, installed, latest);
+  if (!id) throw new Error("MinKernel update requires the updated desktop backend.");
+  return id;
+}
+
 export const StartFlashMinkernel = async (port) => {
   const real = await callApp("StartFlashMinkernel", port || "");
   if (typeof real === "string" && real) return real;
@@ -259,3 +265,9 @@ export async function GetPRPRecoveryInfo(port) {
 }
 export const RebootPRPRecovery = (port) => recoveryCall("RebootPRPRecovery", port);
 export const ContinueMinkernelBoot = (port) => recoveryCall("ContinueMinkernelBoot", port);
+
+export const OOBEFingerprint = () => callApp("OOBEFingerprint");
+export const OOBEConnect = code => callApp("OOBEConnect", code);
+export const OOBEDisconnect = () => callApp("OOBEDisconnect");
+export const OOBEPage = () => callApp("OOBEPage");
+export const OOBEAnswer = (revision, action, values) => callApp("OOBEAnswer", revision, action, values);

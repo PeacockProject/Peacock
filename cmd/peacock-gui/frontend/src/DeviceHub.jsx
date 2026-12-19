@@ -11,6 +11,7 @@ import {
   RefreshCatalog,
   StartFlashPRP,
   StartFlashMinkernel,
+  StartUpdateMinkernel,
   CancelTask,
   onJSON,
   onText,
@@ -20,6 +21,7 @@ import AdbEnableWalkthrough, { AdbUnauthorizedPanel } from "./AdbEnableWalkthrou
 import AdbDeviceCard from "./AdbDeviceCard.jsx";
 import FastbootCard from "./FastbootCard.jsx";
 import PrpDashboard from "./PrpDashboard.jsx";
+import OobeSetup from "./OobeSetup.jsx";
 import FlashPanel from "./FlashPanel.jsx";
 import { findCatalogDevice } from "./catalogMatch.js";
 import { errText } from "./util.js";
@@ -70,6 +72,7 @@ const STATE_UI = {
   adb_unauthorized: { label: "Allow debugging", tone: "warn" },
   adb: { label: "Connected", tone: "ok" },
   fastboot: { label: "Fastboot", tone: "ok" },
+  oobe: { label: "First boot", tone: "ok" },
   prp: { label: "Recovery connected", tone: "ok" },
 };
 
@@ -132,12 +135,12 @@ export default function DeviceHub({ appClass }) {
     setMinkernelFlashedPorts((prev) => (prev[p] ? prev : { ...prev, [p]: true }));
   }, []);
 
-  const startFlashStage = async (stage, method) => {
+  const startFlashStage = async (stage, method, update) => {
     const dev = deviceRef.current || {};
     const catDev = findCatalogDevice(dev, catalogDevicesRef.current);
     const port = String(dev.matchedPort || (catDev && catDev.port) || "").trim();
     const chosenMethod = String(method || "").trim();
-    const stageKind = stage === "minkernel" ? "minkernel" : "prp";
+    const stageKind = stage;
     if (!port) {
       setFlash({
         ...EMPTY_FLASH,
@@ -154,12 +157,14 @@ export default function DeviceHub({ appClass }) {
       stage: stageKind,
       phase: "download",
       percent: 1,
-      message: stageKind === "minkernel" ? "Starting MinKernel flash" : "Starting PRP recovery flash",
+      message: stageKind === "minkernel-update" ? "Preparing MinKernel update" : stageKind === "minkernel" ? "Starting MinKernel flash" : "Starting PRP recovery flash",
       port,
       method: chosenMethod,
     });
     try {
-      const id = stageKind === "minkernel"
+      const id = stageKind === "minkernel-update"
+        ? await StartUpdateMinkernel(port, update.installed, update.latest)
+        : stageKind === "minkernel"
         ? await StartFlashMinkernel(port)
         : await StartFlashPRP(port, chosenMethod);
       if (!aliveRef.current) return;
@@ -193,6 +198,7 @@ export default function DeviceHub({ appClass }) {
     const port = (flash && flash.port) || (last && last.port) || (catDev && catDev.port) || "";
     const method = (flash && flash.method) || (last && last.method) || "";
     const stage = (flash && flash.stage) || (last && last.stage) || "prp";
+    if (stage === "minkernel-update") return;
     if (port) startFlashStage(stage === "minkernel" ? "minkernel" : "prp", method);
     else setFlash({ ...EMPTY_FLASH });
   };
@@ -275,7 +281,7 @@ export default function DeviceHub({ appClass }) {
           errorPhase: "",
           phase: "done",
           percent: 100,
-          message: resolvedStage === "minkernel" ? "MinKernel flashed" : "PRP recovery flashed",
+          message: resolvedStage === "minkernel-update" ? "MinKernel updated" : resolvedStage === "minkernel" ? "MinKernel flashed" : "PRP recovery flashed",
           logVersion: prev.logVersion + 1,
         };
       });
@@ -320,6 +326,8 @@ export default function DeviceHub({ appClass }) {
   let title = "No phone connected";
   if (minkernel) {
     title = matchedDev?.name || "MinKernel";
+  } else if (stateName === "oobe") {
+    title = "PeacockOS setup";
   } else if (stateName === "prp") {
     title = (st.prp && st.prp.name) || (matchedDev && matchedDev.name) || st.model || st.codename || "PRP recovery";
   } else if (stateName === "adb" || stateName === "adb_unauthorized") {
@@ -363,6 +371,7 @@ export default function DeviceHub({ appClass }) {
   } else if (stateName === "fastboot" || minkernel) {
     viewBody = (
       <FastbootCard
+        onUpdate={update => startFlashStage("minkernel-update", "fastboot", update)}
         device={st}
         catalogDevices={catalogDevices}
         catalogLoaded={catalogLoaded}
@@ -375,6 +384,8 @@ export default function DeviceHub({ appClass }) {
         minkernelFlashed={minkernelFlashed}
       />
     );
+  } else if (stateName === "oobe") {
+    viewBody = <OobeSetup />;
   } else if (stateName === "prp") {
     viewBody = <PrpDashboard device={st} />;
   } else {

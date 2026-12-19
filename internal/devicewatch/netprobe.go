@@ -17,12 +17,15 @@ package devicewatch
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"peacock/internal/oobe"
 )
 
 const (
@@ -34,7 +37,7 @@ const (
 // ProbeRunFunc runs a host command and returns combined output.
 type ProbeRunFunc func(ctx context.Context, argv ...string) ([]byte, error)
 
-// NetProbe implements PRPProbe.
+// NetProbe distinguishes the recovery SSH banner from the first-boot OOBE service.
 type NetProbe struct {
 	SysNetRoot    string
 	Addr          string
@@ -84,7 +87,7 @@ func (p *NetProbe) dial(ctx context.Context, addr string) (net.Conn, error) {
 	return p.Dial(ctx, "tcp", addr)
 }
 
-// Probe dials the PRP SSH port and inspects the banner.
+// Probe prefers recovery and checks the OOBE banner when SSH is unavailable.
 func (p *NetProbe) Probe(ctx context.Context) (*PRPInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -112,6 +115,19 @@ func (p *NetProbe) Probe(ctx context.Context) (*PRPInfo, error) {
 		addr = DefaultPRPAddr
 	}
 	conn, err := p.dial(ctx, addr)
+	if err != nil && addr == DefaultPRPAddr && iface != "" {
+		setup, e := p.dial(ctx, oobe.Address)
+		if e != nil {
+			return nil, nil
+		}
+		defer setup.Close()
+		setup.SetReadDeadline(time.Now().Add(time.Second))
+		var b [len(oobe.Banner)]byte
+		if _, e = io.ReadFull(setup, b[:]); e == nil && string(b[:]) == oobe.Banner {
+			return &PRPInfo{Address: oobe.Address, Banner: oobe.Banner, OOBE: true}, nil
+		}
+		return nil, nil
+	}
 	if err != nil {
 		return nil, nil
 	}

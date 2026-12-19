@@ -5,7 +5,7 @@ import { GetPRPRecoveryInfo, RebootPRPRecovery, ContinueMinkernelBoot } from "./
 import { fastbootInstallStatus, prpProbeMessage, prpRecoveryDecision } from "./flashFlow.js";
 import { errText } from "./util.js";
 
-export default function MinkernelRecoveryCard({ dev, fb, onFlash, onRecheck, busy }) {
+export default function MinkernelRecoveryCard({ dev, fb, onFlash, onUpdate, onRecheck, busy }) {
   const [info, setInfo] = React.useState(null);
   const [attempt, setAttempt] = React.useState(0);
   const [pending, setPending] = React.useState(false);
@@ -14,7 +14,7 @@ export default function MinkernelRecoveryCard({ dev, fb, onFlash, onRecheck, bus
   const [error, setError] = React.useState("");
   const { port } = dev;
   React.useEffect(() => {
-    if (pending || sent) return;
+    if (pending || sent || busy) return;
     let active = true;
     setInfo(null);
     setConfirm(false);
@@ -26,7 +26,7 @@ export default function MinkernelRecoveryCard({ dev, fb, onFlash, onRecheck, bus
       setInfo(result);
     }).catch((e) => { if (active) setError(errText(e)); });
     return () => { active = false; };
-  }, [port, fb.serial, fb.prpChecked, fb.prpInstalled, fb.prpVersion, fb.prpVersionUnreadable, attempt, pending, sent]);
+  }, [busy, port, fb.serial, fb.minkernelVersion, fb.minkernelVersionChecked, fb.prpChecked, fb.prpInstalled, fb.prpVersion, fb.prpVersionUnreadable, attempt, pending, sent]);
 
   const check = () => {
     setError("");
@@ -58,7 +58,11 @@ export default function MinkernelRecoveryCard({ dev, fb, onFlash, onRecheck, bus
         <h2 className="section-title">{dev.name}</h2>
         <span className="badge ok">MinKernel</span>
       </div>
-      <p className="prose">MinKernel is running in USB fastboot mode.</p>
+      <p className="prose">MinKernel{fb.minkernelVersion ? " " + fb.minkernelVersion : ""} is running in USB fastboot mode.</p>
+      {info?.latestMinkernel && <p className="prose">
+        {!fb.minkernelVersion && (fb.minkernelVersionChecked ? "This build predates version reporting. " : "Couldn’t read the installed MinKernel version. ")}
+        {info.cached ? "Cached signed MinKernel" : "Latest signed MinKernel"} {info.latestMinkernel}.
+      </p>}
       <div className="split">
         <div aria-live="polite">
           {fastbootInstallStatus(fb).map(line => <p className="prose" key={line}>{line}</p>)}
@@ -77,18 +81,29 @@ export default function MinkernelRecoveryCard({ dev, fb, onFlash, onRecheck, bus
         </div>
         <aside className="side-box">
           <div className="actions">
-            {info && <Btn variant="primary" disabled={disabled} onClick={() => boot ? send(RebootPRPRecovery) : setConfirm(true)}>{label}</Btn>}
+            {info && <Btn variant="primary" disabled={disabled} onClick={() => boot ? send(RebootPRPRecovery) : setConfirm("prp")}>{label}</Btn>}
+            {fb.minkernelVersion && info?.updateAvailable && <Btn disabled={disabled} onClick={() => setConfirm("update")}>Update MinKernel</Btn>}
             {canContinue && <Btn variant="secondary" disabled={disabled} onClick={() => send(ContinueMinkernelBoot)}>Continue boot</Btn>}
             <Btn variant="secondary" disabled={busy || pending || (!info && !error)} onClick={check}>Check again</Btn>
           </div>
         </aside>
       </div>
-      <ConfirmModal open={confirm && !disabled && !boot} tag={dev.name} title={label + "?"} confirmLabel={label}
+      <ConfirmModal open={confirm === "prp" && !disabled && !boot} tag={dev.name} title={label + "?"} confirmLabel={label}
         onCancel={() => setConfirm(false)} onConfirm={() => {
           setConfirm(false);
           if (!disabled && !boot) onFlash(dev.flashMethod);
         }}>
         <p className="modal-body">Peacock will verify and flash the signed PRP recovery image for {dev.name}, then restart the phone into recovery. Keep the USB cable connected.</p>
+      </ConfirmModal>
+      <ConfirmModal open={confirm === "update" && !disabled && !!fb.minkernelVersion && info?.updateAvailable}
+        tag={dev.name} title={"Update MinKernel to " + (info?.latestMinkernel || "") + "?"}
+        confirmLabel="Update MinKernel" onCancel={() => setConfirm(false)}
+        onConfirm={() => {
+          setConfirm(false);
+          if (!disabled && fb.minkernelVersion && info?.updateAvailable) onUpdate({ installed: fb.minkernelVersion, latest: info.latestMinkernel });
+        }}>
+        <p className="modal-body">MinKernel will write and verify its own boot image. PRP recovery and PeacockOS are outside the update area.</p>
+        <p className="modal-body">Keep the phone connected and leave the volume buttons released until Peacock verifies the version after restart. Interrupting the write could prevent boot.</p>
       </ConfirmModal>
     </section>
   );

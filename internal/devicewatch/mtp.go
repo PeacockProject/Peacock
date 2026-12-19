@@ -68,6 +68,7 @@ func probeMTPRoot(root string) (*MTPInfo, error) {
 	}
 	// First pass: collect interface classes keyed by device name prefix.
 	mtpInterfaces := make(map[string]bool)
+	fastbootInterfaces := make(map[string]bool)
 	for _, e := range entries {
 		name := e.Name()
 		base, _, hasColon := strings.Cut(name, ":")
@@ -83,6 +84,8 @@ func probeMTPRoot(root string) (*MTPInfo, error) {
 		proto := readHexByte(filepath.Join(dir, "bInterfaceProtocol"))
 		if class == 0x06 && sub == 0x01 && proto == 0x01 {
 			mtpInterfaces[base] = true
+		} else if class == 0xff && sub == 0x42 && proto == 0x03 {
+			fastbootInterfaces[base] = true
 		}
 	}
 
@@ -111,6 +114,10 @@ func probeMTPRoot(root string) (*MTPInfo, error) {
 			strings.EqualFold(dev.Manufacturer, "MinKernel")
 		if dev.Minkernel {
 			return dev, nil
+		}
+		// A paused fastboot probe must not turn a bootloader into an Android MTP device.
+		if fastbootInterfaces[name] {
+			continue
 		}
 		vendorName, knownVendor := AndroidVendorVIDs[vid]
 		if !dev.MTPInterface && !knownVendor {

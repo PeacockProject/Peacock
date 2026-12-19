@@ -13,6 +13,8 @@ import (
 )
 
 type PRPRecoveryInfo struct {
+	LatestMinkernel   string `json:"latestMinkernel"`
+	UpdateAvailable   bool   `json:"updateAvailable"`
 	Port              string `json:"port"`
 	Serial            string `json:"serial"`
 	Installed         bool   `json:"installed"`
@@ -98,13 +100,19 @@ func (a *App) GetPRPRecoveryInfo(port string) (info PRPRecoveryInfo) {
 		info.Error = err.Error()
 		return
 	}
+	info.Cached = source == "cache"
+	if daisyUpdateTarget(fb, dev) {
+		if mk, e := idx.Resolve("mk", dev.Port, dev.Arch); e == nil {
+			info.LatestMinkernel = mk.Version
+			info.UpdateAvailable = !info.Cached && fb.MinkernelVersionChecked && newerDaisyUpdate(fb.MinkernelVersion, mk.Version)
+		}
+	}
 	img, err := idx.Resolve("prp", dev.Port, dev.Arch)
 	if err != nil {
 		info.Error = err.Error()
 		return
 	}
 	info.LatestVersion = img.Version
-	info.Cached = source == "cache"
 	return
 }
 

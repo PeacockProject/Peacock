@@ -98,8 +98,12 @@ func (a *App) onDeviceState(st devicewatch.DeviceState) {
 		}
 	}
 	a.deviceMu.Lock()
+	leftSetup := a.deviceState.State == devicewatch.StateOOBE && st.State != devicewatch.StateOOBE
 	a.deviceState = st
 	a.deviceMu.Unlock()
+	if leftSetup {
+		a.OOBEDisconnect()
+	}
 	if b, err := json.Marshal(st); err == nil {
 		a.emit("device:state", string(b))
 	}

@@ -32,6 +32,7 @@ export default function FastbootCard({
   onRecheck,
   onFlash,
   onFlashMinkernel,
+  onUpdate,
   flash,
   minkernelFlashed,
 }) {
@@ -157,9 +158,10 @@ export default function FastbootCard({
     );
   }
 
-  if (stage2 && !flashWorking) {
+  if (stage2 && (!flashWorking || flash?.stage === "minkernel-update")) {
     return (
       <MinkernelRecoveryCard
+        onUpdate={onUpdate}
         key={JSON.stringify([port, fb.serial])}
         dev={dev}
         fb={fb}

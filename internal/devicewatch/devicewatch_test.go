@@ -60,6 +60,7 @@ func (f *fakeADB) Props(ctx context.Context, serial string) (map[string]string, 
 }
 
 type fakeFastboot struct {
+	oemMu   sync.Mutex
 	serials []string
 	vars    map[string]string
 	oems    map[string]string
@@ -83,7 +84,9 @@ func (f *fakeFastboot) GetVar(ctx context.Context, serial, key string) (string, 
 }
 
 func (f *fakeFastboot) OEM(ctx context.Context, serial, command string) (string, error) {
+	f.oemMu.Lock()
 	f.oemCmds = append(f.oemCmds, command)
+	f.oemMu.Unlock()
 	if f.oemHook != nil {
 		return f.oemHook(ctx, command)
 	}
@@ -1066,5 +1069,62 @@ esac
 	}
 	if _, ok := p.hostQuery(context.Background(), "MinKernel-daisy", "getvar", "product"); ok {
 		t.Fatal("stale host serial")
+	}
+}
+
+func TestSetupBannerOverRNDIS(t *testing.T) {
+	for _, banner := range []string{"Peacock-OOBE/1\n", "Other server\n"} {
+		p := NewNetProbe()
+		p.Interface = "usb0"
+		p.EnsureAddress = false
+		p.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == DefaultPRPAddr {
+				return nil, errors.New("no ssh")
+			}
+			if addr != "172.16.42.1:4242" {
+				return nil, errors.New("unexpected address")
+			}
+			a, b := net.Pipe()
+			go func() { defer b.Close(); b.Write([]byte(banner)) }()
+			return a, nil
+		}
+		w := NewWatcher()
+		w.PRP = p
+		st := w.ProbeOnce(context.Background())
+		if (st.State == StateOOBE) != (banner == "Peacock-OOBE/1\n") || st.PRP != nil {
+			t.Fatalf("%q: %+v", banner, st)
+		}
+	}
+}
+
+func TestDaisyVersionProbe(t *testing.T) {
+	for _, tt := range []struct {
+		out, want string
+		ok        bool
+	}{
+		{"minkernel-version: \nFinished. Total time: 0.002s\n", "", true},
+		{"minkernel-version: 0.0.22\r\n", "0.0.22", true},
+		{"FAILED (remote: unknown)", "", false}, {"", "", false}, {"minkernel-version: garbage", "", false},
+	} {
+		v, ok := parseMinkernelVersion(tt.out)
+		if v != tt.want || ok != tt.ok {
+			t.Fatalf("%q: %q %t", tt.out, v, ok)
+		}
+	}
+}
+
+func TestPausedFastbootDoesNotReportDaisyAsMTP(t *testing.T) {
+	root := t.TempDir()
+	for name, value := range map[string]string{"idVendor": "18d1", "idProduct": "d00d", "product": "Android", "serial": "daisy-test-serial"} {
+		writeFile(t, filepath.Join(root, "1-9", name), value)
+	}
+	for name, value := range map[string]string{"bInterfaceClass": "ff", "bInterfaceSubClass": "42", "bInterfaceProtocol": "03"} {
+		writeFile(t, filepath.Join(root, "1-9:1.0", name), value)
+	}
+	w := NewWatcher()
+	w.MTP = &SysfsMTPProbe{Root: root}
+	w.SkipFastboot = func() bool { return true }
+	if st := w.ProbeOnce(context.Background()); st.State != StateNone {
+		t.Fatalf("paused fastboot misclassified: %+v", st)
 	}
 }

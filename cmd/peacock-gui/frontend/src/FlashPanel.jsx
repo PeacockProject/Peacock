@@ -12,7 +12,8 @@ export default function FlashPanel({ flash, onDismiss, onCancel, onRetry }) {
   const done = !!flash.done;
   const active = !!flash.active && !failed && !done;
   const pct = Math.max(0, Math.min(100, Math.round(flash.percent || 0)));
-  const mk = flash.stage === "minkernel";
+  const update = flash.stage === "minkernel-update";
+  const mk = update || flash.stage === "minkernel";
 
   React.useEffect(() => {
     if (showLog && logRef.current) {
@@ -25,7 +26,7 @@ export default function FlashPanel({ flash, onDismiss, onCancel, onRetry }) {
   const title = failed
     ? (mk ? "MinKernel flash failed" : "PRP recovery flash failed")
     : done
-      ? (mk ? "MinKernel flashed" : "PRP recovery flashed")
+      ? (update ? "MinKernel updated" : mk ? "MinKernel flashed" : "PRP recovery flashed")
       : flash.message || (mk ? "Flashing MinKernel" : "Flashing PRP recovery");
 
   return (
@@ -40,9 +41,9 @@ export default function FlashPanel({ flash, onDismiss, onCancel, onRetry }) {
           </div>
           <p className="prose">
             {failed
-              ? "The flash stopped. Read the guidance below, fix the cause, and press Retry."
+              ? update ? "Check the phone and the flash log before trying another update." : "The flash stopped. Read the guidance below, fix the cause, and press Retry."
               : done
-                ? (mk
+                ? update ? "Verified MinKernel " + flash.version + " after restart." : (mk
                   ? "MinKernel is installed. The phone is restarting into MinKernel, and Peacock continues with PRP recovery automatically."
                   : "The flash finished and the phone is restarting into PRP recovery. Keep it connected; this screen switches to the PRP dashboard automatically when it appears.")
                 : "Keep the phone plugged in. Do not unplug the USB cable or power off the device while partitions are being written."}
@@ -52,7 +53,7 @@ export default function FlashPanel({ flash, onDismiss, onCancel, onRetry }) {
           <div className="pct" aria-label={`${pct} percent complete`}>
             <span className="pct-num">{pct}</span><span className="pct-sign">%</span>
           </div>
-          {active && onCancel && (
+          {active && !update && onCancel && (
             <Btn variant="subtle" onClick={onCancel}>Cancel flash</Btn>
           )}
         </div>
@@ -68,7 +69,7 @@ export default function FlashPanel({ flash, onDismiss, onCancel, onRetry }) {
           <p className="alert-title">{actionableFlashError(flash.error, flash.stage)}</p>
           <ErrorDetails text={flash.error} />
           <div className="alert-acts">
-            {onRetry && <Btn variant="primary" onClick={onRetry}>Retry flash</Btn>}
+            {!update && onRetry && <Btn variant="primary" onClick={onRetry}>Retry flash</Btn>}
             {onDismiss && <Btn variant="ghost" onClick={onDismiss}>Dismiss</Btn>}
           </div>
         </div>

@@ -268,3 +268,17 @@ func TestClientForwardingDisabled(t *testing.T) {
 		t.Fatal("forwarding active despite DisableForwarding")
 	}
 }
+
+func TestSetupProxyRejectsLocalAndNonWeb(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:443", "[::1]:443", "192.168.1.1:80", "169.254.169.254:80", "100.64.0.1:443", "8.8.8.8:22"} {
+		a, b := net.Pipe()
+		go func() { defer b.Close(); ServeInternet(context.Background(), b) }()
+		a.SetDeadline(time.Now().Add(time.Second))
+		io.WriteString(a, "CONNECT "+addr+" HTTP/1.1\r\n\r\n")
+		data, err := io.ReadAll(a)
+		a.Close()
+		if err != nil || !strings.Contains(string(data), "502 Bad Gateway") {
+			t.Fatalf("%s: %q %v", addr, data, err)
+		}
+	}
+}

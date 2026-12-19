@@ -16,13 +16,16 @@ import (
 	"peacock/internal/adb"
 	"peacock/internal/catalog"
 	"peacock/internal/devicewatch"
+	"peacock/internal/oobe"
 	"peacock/internal/prp"
 )
 
 // App holds the Wails runtime context plus per-build cancellation
 // handles. The zero value is unusable; construct via NewApp().
 type App struct {
-	ctx context.Context
+	oobeMu     sync.Mutex
+	oobeClient *oobe.Client
+	ctx        context.Context
 
 	// buildsMu guards builds. We hold it only across map mutation —
 	// the goroutine running the build keeps its cancel in a local var
@@ -124,6 +127,7 @@ func (a *App) startup(ctx context.Context) {
 // shutdown tears down background watchers and live device sessions when
 // Wails closes the window.
 func (a *App) shutdown(ctx context.Context) {
+	a.OOBEDisconnect()
 	if a.watcherCancel != nil {
 		a.watcherCancel()
 	}

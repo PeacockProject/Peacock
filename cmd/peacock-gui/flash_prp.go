@@ -59,7 +59,7 @@ type flashSession struct {
 
 func (a *App) newFlashSession(ctx context.Context, taskID string, dev catalog.Device, stage string) *flashSession {
 	label := "flash-prp-" + dev.Port
-	if stage == "minkernel" {
+	if stage == "minkernel" || stage == "minkernel-update" {
 		label = "flash-minkernel-" + dev.Port
 	}
 	appLog.clear("flash:log")
@@ -294,7 +294,8 @@ func (a *App) StartFlashMinkernel(port string) (string, error) {
 	go func() {
 		defer a.unregisterFlashTask(id)
 		defer cancelTask()
-		a.runFlashMinkernel(taskCtx, id, devCopy)
+		// The watcher suspends fastboot probes while this task owns USB.
+		a.runFlashMinkernel(taskCtx, id, devCopy, st)
 	}()
 	return id, nil
 }
@@ -397,7 +398,7 @@ func (a *App) CancelTask(id string) bool {
 	return false
 }
 
-func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.Device) {
+func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.Device, state devicewatch.DeviceState) {
 	s := a.newFlashSession(ctx, taskID, dev, "minkernel")
 	defer s.close()
 	logf := s.logf
@@ -433,7 +434,18 @@ func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.
 		fail(errors.New("device has no MinKernel image in the signed catalog"))
 		return
 	}
-	img, mkPath, err := client.EnsureDeviceImage(ctx, kind, name, dev.Arch, func(done, total int64) {
+	// An earlier recovery check may have cached an older bootloader.
+	idx, _, err := client.RefreshImageIndex(ctx)
+	if err != nil {
+		fail(err)
+		return
+	}
+	img, err := idx.Resolve(kind, name, dev.Arch)
+	if err != nil {
+		fail(err)
+		return
+	}
+	mkPath, err := client.EnsureImage(ctx, *img, func(done, total int64) {
 		pct := 5
 		if total > 0 {
 			pct = 5 + int(done*28/total)
@@ -452,7 +464,6 @@ func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.
 
 	// 2. Find the fastboot transport and confirm the bootloader is unlocked.
 	var serial string
-	state := a.GetDeviceState()
 	adbC := a.adbClientFor(root)
 	switch {
 	case state.State == devicewatch.StateADB && state.Serial != "":
@@ -507,6 +518,19 @@ func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.
 	if serial == "" {
 		fail(errors.New("no fastboot device found; connect the phone in Android with USB debugging or in fastboot mode and retry"))
 		return
+	}
+	ids, err := pipeline.FastbootDevices(ctx, root)
+	if err != nil || len(ids) != 1 || ids[0] != serial {
+		fail(errors.New("could not confirm the selected fastboot device. Connect only that phone and retry"))
+		return
+	}
+	if dev.Port == "xiaomi-daisy" {
+		out, err := pipeline.FastbootGetVar(ctx, root, serial, "product")
+		if err != nil || minkernel.ParseFastbootProduct(out) != "daisy" {
+			fail(errors.New("could not confirm daisy in Xiaomi fastboot. Check the phone and retry"))
+			return
+		}
+		logf("confirmed Xiaomi fastboot product daisy")
 	}
 	emitPhase("unlock-check", 44, "Checking bootloader lock state")
 	unlockOut, uerr := pipeline.FastbootGetVar(ctx, root, serial, "unlocked")

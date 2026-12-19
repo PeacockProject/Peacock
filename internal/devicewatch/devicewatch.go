@@ -29,6 +29,7 @@ const (
 	StateADBUnauthorized = "adb_unauthorized"
 	StateADB             = "adb"
 	StateFastboot        = "fastboot"
+	StateOOBE            = "oobe"
 	StatePRP             = "prp"
 )
 
@@ -52,11 +53,13 @@ type MTPInfo struct {
 
 // FastbootInfo is what the bootloader reports.
 type FastbootInfo struct {
-	Serial      string `json:"serial"`
-	Product     string `json:"product"`
-	Unlocked    string `json:"unlocked"`
-	CurrentSlot string `json:"currentSlot,omitempty"`
-	Minkernel   bool   `json:"minkernel"`
+	MinkernelVersion        string `json:"minkernelVersion"`
+	MinkernelVersionChecked bool   `json:"minkernelVersionChecked"`
+	Serial                  string `json:"serial"`
+	Product                 string `json:"product"`
+	Unlocked                string `json:"unlocked"`
+	CurrentSlot             string `json:"currentSlot,omitempty"`
+	Minkernel               bool   `json:"minkernel"`
 	// MinKernel-only probes: PRP recovery presence/version from the recovery
 	// image marker footer, and whether peacock_boot holds a bootable OS.
 	// Checked is true only when the MinKernel command answered definitively
@@ -75,6 +78,7 @@ type FastbootInfo struct {
 
 // PRPInfo is a reachable recovery-side agent.
 type PRPInfo struct {
+	OOBE       bool   `json:"-"`
 	Address    string `json:"address"`
 	Banner     string `json:"banner,omitempty"`
 	Dropbear   bool   `json:"dropbear"`
@@ -218,7 +222,7 @@ func (w *Watcher) Step(ctx context.Context) (DeviceState, bool) {
 	}
 	// An actual transport reply is enough to show a connected phone.
 	// Debounce disappearance, weak USB fallbacks and transient probe changes.
-	confirmed := cand.State == StatePRP || cand.State == StateADB ||
+	confirmed := cand.State == StateOOBE || cand.State == StatePRP || cand.State == StateADB ||
 		cand.State == StateADBUnauthorized || cand.State == StateFastboot
 	newDevice := !w.hasEmitted || w.last.State != cand.State || w.last.Serial != cand.Serial
 	if (confirmed && newDevice) || w.Debounce <= 0 || now.Sub(w.pendingSince) >= w.Debounce {
@@ -260,6 +264,9 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 	if w.PRP != nil {
 		info, err := runProbeCall(ctx, timeout, w.PRP.Probe)
 		if err == nil && info != nil {
+			if info.OOBE {
+				return DeviceState{State: StateOOBE, Serial: info.Address, Unlock: UnlockUnknown}
+			}
 			if info.Address == "" {
 				info.Address = "172.16.42.1:22"
 			}
@@ -422,7 +429,15 @@ func (w *Watcher) ProbeOnce(ctx context.Context) DeviceState {
 
 func (w *Watcher) probeMinkernel(ctx context.Context, timeout time.Duration, fb *FastbootInfo) {
 	serial := fb.Serial
-	// Both probes are read-only and one-shot; failures (for
+	if serial == "MinKernel-msm8953" {
+		out, err := runProbeCall(ctx, timeout, func(c context.Context) (string, error) {
+			return w.Fastboot.GetVar(c, serial, "minkernel-version")
+		})
+		if err == nil {
+			fb.MinkernelVersion, fb.MinkernelVersionChecked = parseMinkernelVersion(out)
+		}
+	}
+	// Both OEM probes are read-only and one-shot; failures (for
 	// example an older MinKernel without them) leave the flags
 	// false without failing the watcher tick. Keep the error on
 	// the fastboot snapshot so timeouts stay diagnosable.
@@ -639,6 +654,7 @@ func stateFingerprint(s DeviceState) string {
 	if s.Fastboot != nil {
 		fmt.Fprintf(&b, "|fb:%s:%s:%s:%t", s.Fastboot.Serial, s.Fastboot.Product, s.Fastboot.Unlocked, s.Fastboot.Minkernel)
 		if s.Fastboot.Minkernel {
+			fmt.Fprintf(&b, ":mk=%t:%s", s.Fastboot.MinkernelVersionChecked, s.Fastboot.MinkernelVersion)
 			fmt.Fprintf(&b, ":prp=%t:%s:%t:%t:%s:os=%t:%t:%s", s.Fastboot.PRPInstalled, s.Fastboot.PRPVersion, s.Fastboot.PRPVersionUnreadable, s.Fastboot.PRPChecked, s.Fastboot.PRPProbeError, s.Fastboot.OSInstalled, s.Fastboot.OSChecked, s.Fastboot.OSProbeError)
 		}
 	}

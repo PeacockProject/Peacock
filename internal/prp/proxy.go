@@ -10,11 +10,13 @@ package prp
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -338,3 +340,43 @@ func closeWrite(c net.Conn) {
 		_ = cw.CloseWrite()
 	}
 }
+
+// ServeInternet reuses the PRP proxy parser on one authenticated OOBE stream.
+// Resolve once and dial the checked IP so a phone cannot use setup to reach
+// desktop loopback, private networks or arbitrary non-web ports.
+func ServeInternet(ctx context.Context, stream net.Conn) {
+	p := ProxyServer{dial: func(network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil || (port != "443" && port != "80") {
+			return nil, errors.New("expected a web port")
+		}
+		timeout, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		ips, err := net.DefaultResolver.LookupNetIP(timeout, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ip := range ips {
+			ip = ip.Unmap()
+			if !ip.IsGlobalUnicast() || ip.IsPrivate() || sharedNetwork.Contains(ip) {
+				continue
+			}
+			upstream, err := new(net.Dialer).DialContext(timeout, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return &sessionConn{Conn: upstream, stop: context.AfterFunc(ctx, func() { upstream.Close() })}, nil
+			}
+		}
+		return nil, errors.New("no reachable public address")
+	}}
+	p.handle(stream)
+}
+
+var sharedNetwork = netip.MustParsePrefix("100.64.0.0/10")
+
+type sessionConn struct {
+	net.Conn
+	stop func() bool
+}
+
+func (c *sessionConn) Close() error      { c.stop(); return c.Conn.Close() }
+func (c *sessionConn) CloseWrite() error { closeWrite(c.Conn); return nil }

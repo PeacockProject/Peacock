@@ -202,3 +202,15 @@ func ParseFastbootOSInstalled(out string) (installed bool, reported bool) {
 	}
 	return false, false
 }
+
+// Older daisy firmware returns an explicit empty OKAY for unknown variables.
+// Only a non-empty version can qualify for self-update.
+var mkVersionLine = regexp.MustCompile(`(?im)^(?:\(bootloader\)[ \t]*)?minkernel-version:[ \t]*([0-9]+\.[0-9]+\.[0-9]+)?[ \t]*\r?$`)
+
+func parseMinkernelVersion(out string) (string, bool) {
+	m := mkVersionLine.FindStringSubmatch(out)
+	if len(m) != 2 || strings.Contains(out, "FAILED") {
+		return "", false
+	}
+	return m[1], true
+}
