@@ -88,7 +88,10 @@ export function actionableFlashError(message, stage) {
     return `${mk ? "The MinKernel flash" : "The PRP recovery flash"} was cancelled before it finished. Keep the phone connected, check its current mode on this screen, and press Retry to continue.`;
   }
   if (l.includes("minkernel is already running")) {
-    return "MinKernel is already running on this phone. Keep the phone connected and use Install PRP recovery on the device screen below so Peacock can finish with PRP recovery.";
+    return "MinKernel is already running on this phone. Keep the phone connected and use the PRP recovery options on the device screen.";
+  }
+  if (/reboot recovery|fastboot continue|oem boot|minkernel mode/.test(l)) {
+    return "Check that the phone is still in MinKernel fastboot and connected over USB, then try again.";
   }
   if (l.includes("already running")) {
     return "A flash is already running on this phone. Wait for it to finish or cancel it, then press Retry.";
@@ -131,7 +134,7 @@ export function actionableFlashError(message, stage) {
   if (l.includes("download mode") || l.includes("heimdall")) {
     return "No Samsung device was found in Download Mode. Power off, boot into Download Mode, connect USB, and press Retry.";
   }
-  if (l.includes("download") || l.includes("catalog") || l.includes("network") || l.includes("no such host")) {
+  if (l.includes("download") || l.includes("catalog") || l.includes("index.toml") || l.includes("network") || l.includes("no such host")) {
     return `Peacock couldn't download or verify the ${mk ? "MinKernel" : "PRP recovery"} image. Check the internet connection and press Retry.`;
   }
   if (l.includes("did not appear") || l.includes("did not reappear") ||
@@ -145,10 +148,42 @@ export function actionableFlashError(message, stage) {
     return "Fastboot reported a different product than this phone's signed recipe expects. Put the phone in the required bootloader mode, then press Retry.";
   }
   if (l.includes("fastboot") || l.includes("no fastboot")) {
-    return "The phone isn't visible over fastboot. Connect it with a data-capable USB cable in Android with USB debugging or fastboot mode, and press Retry.";
+    return "The phone isn't visible over fastboot. Connect it with a data-capable USB cable in fastboot mode, and press Retry.";
   }
   if (l.includes("adb")) {
     return "ADB couldn't find an authorized device. Unlock the phone, approve the USB debugging prompt, and press Retry.";
   }
   return "Flashing stopped with the error below. Fix the cause and press Retry.";
+}
+
+export function minkernelPlatform({ product, serial } = {}) {
+  if (isMinkernelProduct(product)) {
+    return /mimkermel23$/i.test(product.trim()) ? "mtk" : "qcom";
+  }
+  return /^minkernel(-|$)/i.test(String(serial || "").trim()) ? "qcom" : "unknown";
+}
+
+export function isMinkernelState(st) {
+  if (!["mtp", "fastboot"].includes(st?.state)) return false;
+  const usb = st[st.state] || {};
+  return !!usb.minkernel || minkernelPlatform({ product: usb.product, serial: usb.serial || st.serial }) !== "unknown" ||
+    (st.state === "mtp" && /^minkernel$/i.test((usb.manufacturer || "").trim()));
+}
+
+export function prpRecoveryDecision(info, fb = {}) {
+  const boot = ["current", "unavailable"].includes(info?.status);
+  const upgrade = info?.status === "outdated";
+  return {
+    boot,
+    canContinue: boot && !(fb.osChecked && !fb.osInstalled),
+    label: boot ? "Reboot into PRP recovery" : upgrade ? "Upgrade PRP recovery" : "Install PRP recovery",
+  };
+}
+
+export function prpProbeMessage(fb) {
+  if (fb.prpChecked) return "";
+  if (/not implemented in stage0|unknown command|unsupported command/i.test(fb.prpProbeError || "")) {
+    return "This MinKernel build can’t check the installed PRP version. Version detection requires a newer MinKernel build and a PRP image with a version marker.";
+  }
+  return "Couldn’t read PRP recovery status yet. Keep the phone connected and check again.";
 }

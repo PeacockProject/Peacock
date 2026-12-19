@@ -6,6 +6,7 @@
  * flashes MinKernel, restarts into it, then flashes PRP recovery and boots it.
  * The flash log drawer lives in the hub-level FlashPanel so progress survives
  * mode transitions. */
+import MinkernelRecoveryCard from "./MinkernelRecoveryCard.jsx";
 import React from "react";
 import { Btn, ErrorDetails, WaitingIndicator } from "./shared.jsx";
 import { ConfirmModal } from "./Dialogs.jsx";
@@ -16,7 +17,7 @@ import {
   catalogUsesMinkernel,
   canOfferMinkernelFlash,
   canOfferPrpFlash,
-  fastbootInstallStatus,
+  isMinkernelState,
   flashWorkflowTitle,
   flashWorkingFor,
   resolveMinkernelMode,
@@ -35,7 +36,7 @@ export default function FastbootCard({
   minkernelFlashed,
 }) {
   const st = device || {};
-  const fb = st.fastboot || {};
+  const fb = st.fastboot || st.mtp || {};
   const product = fb.product || st.codename || "";
   const unlock = fb.unlocked || st.unlock || "unknown";
   const dev = findCatalogDevice(st, catalogDevices);
@@ -43,7 +44,7 @@ export default function FastbootCard({
   const wrongTarget = !!(dev && String(dev.flashMethod || "").toLowerCase() === "qemu");
   const supported = !!(dev && !wrongTarget);
   const catalogMinkernel = catalogUsesMinkernel(dev);
-  const minkernelMode = resolveMinkernelMode({ fastboot: fb, product });
+  const minkernelMode = isMinkernelState(st) || resolveMinkernelMode({ fastboot: fb, product });
   const port = String((dev && dev.port) || st.matchedPort || "").trim();
   const flashWorking = flashWorkingFor(flash, { port });
   const offerMinkernel = canOfferMinkernelFlash({
@@ -57,7 +58,6 @@ export default function FastbootCard({
   const stage2 = catalogMinkernel && minkernelMode;
   const alreadyFlashedWaiting = !!(catalogMinkernel && !minkernelMode && minkernelFlashed && !flashWorking);
   const workingDone = !!(flashWorking && flash && flash.done);
-  const installStatus = minkernelMode ? fastbootInstallStatus(fb) : [];
 
   const guide = unlockGuideFor({ manufacturer: st.manufacturer || (dev && dev.manufacturer), model: st.model || (dev && dev.name) });
   const [confirmOpen, setConfirmOpen] = React.useState(false);
@@ -113,7 +113,7 @@ export default function FastbootCard({
     );
   }
 
-  if (!supported || wrongTarget) {
+  if (!supported || wrongTarget || (minkernelMode && (!stage2 || !st.matchedPort))) {
     return (
       <section className="section">
         <div className="section-head">
@@ -131,8 +131,7 @@ export default function FastbootCard({
             </p>
             {minkernelMode && !wrongTarget && (
               <p className="prose prose-sm">
-                Reconnect the phone in Android or stock fastboot so Peacock can identify the
-                model and match it to a signed recipe.
+                Refresh the signed device list and reconnect the phone in MinKernel fastboot.
               </p>
             )}
           </div>
@@ -155,6 +154,19 @@ export default function FastbootCard({
           </aside>
         </div>
       </section>
+    );
+  }
+
+  if (stage2 && !flashWorking) {
+    return (
+      <MinkernelRecoveryCard
+        key={JSON.stringify([port, fb.serial])}
+        dev={dev}
+        fb={fb}
+        onFlash={onFlash}
+        onRecheck={recheck}
+        busy={!!flash?.active}
+      />
     );
   }
 
@@ -281,14 +293,9 @@ export default function FastbootCard({
                 ? `Peacock downloads and verifies the signed MinKernel image for ${dev.name}, flashes it to the boot partition, restarts the phone into MinKernel, then downloads and flashes PRP recovery and restarts it into PRP recovery. Keep the cable connected the whole time.`
                 : (alreadyFlashedWaiting
                   ? "MinKernel was already flashed on this phone. Keep the phone connected so Peacock can continue with PRP recovery."
-                  : (stage2
-                    ? "MinKernel is running. Peacock downloads the signed PRP recovery image for this phone, flashes it, and restarts the phone into PRP recovery."
-                    : "Peacock downloads the signed PRP recovery image for this phone, verifies it, and installs it. The phone then restarts into PRP recovery."))}
+                  : "Peacock downloads the signed PRP recovery image for this phone, verifies it, and installs it. The phone then restarts into PRP recovery.")}
             </p>
             <ul className="notes">
-              {installStatus.map((line, i) => (
-                <li key={`status-${i}`}>{line}</li>
-              ))}
               {!unlocked && (
                 <li className="warn">
                   Peacock will check the bootloader lock again before writing anything.
@@ -302,9 +309,6 @@ export default function FastbootCard({
               )}
               {alreadyFlashedWaiting && (
                 <li>MinKernel doesn&apos;t need to be flashed again.</li>
-              )}
-              {stage2 && (
-                <li>After PRP recovery starts, install PeacockOS from the PRP dashboard.</li>
               )}
               <li>
                 {stage1

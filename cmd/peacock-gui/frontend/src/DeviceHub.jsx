@@ -23,7 +23,7 @@ import PrpDashboard from "./PrpDashboard.jsx";
 import FlashPanel from "./FlashPanel.jsx";
 import { findCatalogDevice } from "./catalogMatch.js";
 import { errText } from "./util.js";
-import { catalogUsesMinkernel } from "./flashFlow.js";
+import { catalogUsesMinkernel, isMinkernelState } from "./flashFlow.js";
 
 const EMPTY_FLASH = {
   taskId: "",
@@ -311,13 +311,16 @@ export default function DeviceHub({ appClass }) {
 
   const st = deviceState || { state: "none", unlock: "unknown" };
   const stateName = st.state || "none";
-  const ui = STATE_UI[stateName] || STATE_UI.none;
+  const minkernel = isMinkernelState(st);
+  const ui = minkernel ? { label: "MinKernel", tone: "ok" } : STATE_UI[stateName] || STATE_UI.none;
   const matchedDev = findCatalogDevice(st, catalogDevices);
   const matchedPort = String(st.matchedPort || (matchedDev && matchedDev.port) || "").trim().toLowerCase();
   const minkernelFlashed = !!(matchedPort && minkernelFlashedPorts[matchedPort]);
 
   let title = "No phone connected";
-  if (stateName === "prp") {
+  if (minkernel) {
+    title = matchedDev?.name || "MinKernel";
+  } else if (stateName === "prp") {
     title = (st.prp && st.prp.name) || (matchedDev && matchedDev.name) || st.model || st.codename || "PRP recovery";
   } else if (stateName === "adb" || stateName === "adb_unauthorized") {
     title = st.model || (matchedDev && matchedDev.name) || st.manufacturer || "Android device";
@@ -338,7 +341,7 @@ export default function DeviceHub({ appClass }) {
         </div>
       </section>
     );
-  } else if (stateName === "mtp") {
+  } else if (stateName === "mtp" && !minkernel) {
     viewBody = <AdbEnableWalkthrough deviceState={st} />;
   } else if (stateName === "adb_unauthorized") {
     viewBody = <AdbUnauthorizedPanel deviceState={st} onRefresh={refreshDevice} />;
@@ -357,7 +360,7 @@ export default function DeviceHub({ appClass }) {
         minkernelFlashed={minkernelFlashed}
       />
     );
-  } else if (stateName === "fastboot") {
+  } else if (stateName === "fastboot" || minkernel) {
     viewBody = (
       <FastbootCard
         device={st}

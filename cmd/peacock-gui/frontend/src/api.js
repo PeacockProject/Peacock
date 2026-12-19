@@ -244,3 +244,18 @@ export const PRPTerminalResize = async (id, cols, rows) => {
 export const PRPTerminalClose = async (id) => {
   await callApp("PRPTerminalClose", id || "");
 };
+
+async function recoveryCall(method, port) {
+  if (!hasBackend() || typeof wailsApp()?.[method] !== "function") {
+    throw new Error("MinKernel recovery requires the updated desktop backend.");
+  }
+  return callApp(method, port);
+}
+
+export async function GetPRPRecoveryInfo(port) {
+  const info = await recoveryCall("GetPRPRecoveryInfo", port);
+  if (!info?.status) throw new Error("No PRP recovery status returned.");
+  return info;
+}
+export const RebootPRPRecovery = (port) => recoveryCall("RebootPRPRecovery", port);
+export const ContinueMinkernelBoot = (port) => recoveryCall("ContinueMinkernelBoot", port);

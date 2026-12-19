@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   actionableFlashError,
+  minkernelPlatform, isMinkernelState, prpRecoveryDecision, prpProbeMessage,
   canOfferMinkernelFlash,
   canOfferPrpFlash,
   catalogUsesMinkernel,
@@ -166,4 +167,40 @@ test("actionableFlashError gives continuous-flow guidance without MinKernel scre
     /download or verify/,
   );
   assert.match(actionableFlashError("something unexpected", "prp"), /press Retry/);
+});
+
+test("MinKernel USB fallback avoids the Android walkthrough", () => {
+  for (const mtp of [{ minkernel: true }, { product: "MinKernel" }, { product: "MimKermel23" },
+    { product: "OKAYMimKermel23" }, { serial: "MinKernel-msm8953" }, { manufacturer: "MinKernel" }]) {
+    assert.ok(isMinkernelState({ state: "mtp", mtp }));
+    assert.ok(!isMinkernelState({ state: "adb", mtp }));
+  }
+  assert.ok(isMinkernelState({ state: "fastboot", fastboot: { minkernel: true } }));
+  assert.ok(!isMinkernelState({ state: "mtp", mtp: { vid: "18d1", pid: "4ee0", product: "Android" } }));
+  assert.equal(minkernelPlatform({ product: "OKAYMimKermel23" }), "mtk");
+  assert.equal(minkernelPlatform({ serial: "MinKernel-daisy" }), "qcom");
+  assert.equal(minkernelPlatform({ product: "stock" }), "unknown");
+});
+
+test("PRP recovery decision respects installed state and OS probe", () => {
+  for (const status of ["not_installed", "unknown", "unreadable"]) {
+    assert.equal(prpRecoveryDecision({ status }).label, "Install PRP recovery");
+  }
+  assert.equal(prpRecoveryDecision({ status: "outdated" }).label, "Upgrade PRP recovery");
+  for (const status of ["current", "unavailable"]) {
+    assert.deepEqual(prpRecoveryDecision({ status }), {
+      label: "Reboot into PRP recovery", boot: true, canContinue: true,
+    });
+    assert.ok(!prpRecoveryDecision({ status }, { osChecked: true, osInstalled: false }).canContinue);
+  }
+  for (const msg of ["MinKernel mode", "MinKernel is already running", "fastboot reboot recovery", "fastboot continue", "fastboot oem boot", "images/index.toml"]) {
+    assert.doesNotMatch(actionableFlashError(msg, "prp"), /debugging|adb/i);
+  }
+});
+
+test("unsupported stage0 probes explain the firmware requirement", () => {
+  const copy = prpProbeMessage({ prpProbeError: "installedprp: FAILED (remote: 'not implemented in stage0')" });
+  assert.match(copy, /newer MinKernel/);
+  assert.doesNotMatch(copy, /check again|not installed/i);
+  assert.match(prpProbeMessage({ prpProbeError: "timeout" }), /check again/);
 });
