@@ -864,6 +864,27 @@ func TestEnsureRNDISAlreadyConfigured(t *testing.T) {
 	}
 }
 
+func TestManualCheckRunsBetweenPolls(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	w := NewWatcher()
+	w.Interval = time.Hour
+	w.Debounce = 0
+	checks := make(chan chan DeviceState, 1)
+	w.Checks = checks
+	reply := make(chan DeviceState, 1)
+	checks <- reply
+	go w.Run(ctx)
+	select {
+	case got := <-reply:
+		if got.State != StateNone {
+			t.Fatalf("unexpected manual check result: %v", got.State)
+		}
+	case <-ctx.Done():
+		t.Fatal("manual probe did not complete between polls")
+	}
+}
+
 func TestWatcherDebounceAndFlickerSuppression(t *testing.T) {
 	now := time.Unix(1000, 0)
 	w := NewWatcher()

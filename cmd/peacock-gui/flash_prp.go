@@ -571,7 +571,6 @@ func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.
 	// 4. The phone restarts into MinKernel. Mark stage 1 done and continue
 	// directly into PRP recovery: no second user action.
 	a.markMinkernelFlashed(dev.Port)
-	s.stage = "prp"
 	emitPhase("wait", 80, "Waiting for MinKernel")
 	logf("waiting for the phone to restart in MinKernel fastboot")
 	mkSerial, ok := waitFastbootMinkernel(ctx, root, 60*time.Second)
@@ -580,6 +579,7 @@ func (a *App) runFlashMinkernel(ctx context.Context, taskID string, dev catalog.
 		return
 	}
 	a.rememberMinkernelSerial(mkSerial, dev.Port)
+	s.stage = "prp"
 	logf("MinKernel fastboot detected (" + mkSerial + "); continuing with PRP recovery install")
 	method := strings.ToLower(strings.TrimSpace(dev.FlashMethod))
 	if method == "" {

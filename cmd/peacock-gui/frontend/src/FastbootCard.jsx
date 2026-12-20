@@ -33,6 +33,7 @@ export default function FastbootCard({
   onFlash,
   onFlashMinkernel,
   onUpdate,
+  onBooting,
   flash,
   minkernelFlashed,
 }) {
@@ -100,10 +101,6 @@ export default function FastbootCard({
       <section className="section">
         <div className="section-head">
           <div>
-            <div className="title-row">
-              <h2 className="section-title">{minkernelMode ? "MinKernel" : (product || "Fastboot phone")}</h2>
-              <span className="badge ok">{minkernelMode ? "MinKernel fastboot" : "Fastboot"}</span>
-            </div>
             <p className="prose">Checking whether this phone is supported.</p>
           </div>
         </div>
@@ -161,6 +158,7 @@ export default function FastbootCard({
   if (stage2 && (!flashWorking || flash?.stage === "minkernel-update")) {
     return (
       <MinkernelRecoveryCard
+        onBooting={onBooting}
         onUpdate={onUpdate}
         key={JSON.stringify([port, fb.serial])}
         dev={dev}
@@ -183,9 +181,6 @@ export default function FastbootCard({
     ? (minkernelMode ? offerPrp : offerMinkernel)
     : offerPrp;
   const canShowAction = fastbootCompatible && !blockedMismatch && !flashWorking && actionAvailable;
-  const stageTitle = catalogMinkernel
-    ? (minkernelMode ? "Install PRP recovery" : (alreadyFlashedWaiting ? "MinKernel already flashed" : "Flash MinKernel"))
-    : "Install PRP recovery";
   const confirmMinkernel = stage1;
 
   const doFlash = () => {
@@ -219,12 +214,11 @@ export default function FastbootCard({
       <div className="section-head">
         <div>
           <div className="title-row">
-            <h2 className="section-title">{dev.name}</h2>
-            <span className="badge ok">{minkernelMode ? "MinKernel fastboot" : "Fastboot"}</span>
+            <h2 className="section-title">{locked ? "Unlock the bootloader" : "Prepare for installation"}</h2>
             {locked && <span className="badge warn">Bootloader locked</span>}
-            {unlocked && <span className="badge ok">Bootloader unlocked</span>}
+            {unlocked && <span className="boot-status">Bootloader unlocked</span>}
           </div>
-          <p className="prose">{statusProse}</p>
+          {(locked || flashWorking) && <p className="prose">{statusProse}</p>}
         </div>
       </div>
 
@@ -287,12 +281,12 @@ export default function FastbootCard({
           </aside>
         </div>
       ) : (
-        <div className="split">
+        <div className="split flash-choice">
           <div>
-            <h3 className="sub-title">{stageTitle}</h3>
+            <p className="prose">PRP recovery lets you install PeacockOS. After the phone restarts into recovery, you’ll choose a flavor and a disk.</p>
             <p className="prose">
               {stage1
-                ? `Peacock downloads and verifies the signed MinKernel image for ${dev.name}, flashes it to the boot partition, restarts the phone into MinKernel, then downloads and flashes PRP recovery and restarts it into PRP recovery. Keep the cable connected the whole time.`
+                ? "Peacock writes the signed MinKernel image to the boot partition first."
                 : (alreadyFlashedWaiting
                   ? "MinKernel was already flashed on this phone. Keep the phone connected so Peacock can continue with PRP recovery."
                   : "Peacock downloads the signed PRP recovery image for this phone, verifies it, and installs it. The phone then restarts into PRP recovery.")}
@@ -319,7 +313,7 @@ export default function FastbootCard({
               </li>
             </ul>
           </div>
-          <aside className="side-box">
+          <aside>
             {canShowAction ? (
               <Btn variant="primary" onClick={() => setConfirmOpen(true)}>
                 {catalogMinkernel && !minkernelMode ? "Flash MinKernel" : "Install PRP recovery"}

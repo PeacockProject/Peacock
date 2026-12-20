@@ -144,6 +144,8 @@ type Watcher struct {
 	Interval      time.Duration
 	Debounce      time.Duration
 	OnState       func(DeviceState)
+	// Manual checks share the polling loop so transport probes never overlap.
+	Checks <-chan chan DeviceState
 
 	// ProbeTimeout bounds each individual probe call (default 2s) so one
 	// wedged transport command cannot stall watcher updates across reboots.
@@ -195,6 +197,13 @@ func (w *Watcher) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			w.Step(ctx)
+		case reply := <-w.Checks:
+			state, _ := w.Step(ctx)
+			select {
+			case reply <- state:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
 }

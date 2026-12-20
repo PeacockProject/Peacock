@@ -7,6 +7,7 @@ import React from "react";
 import { AppShell, Btn, WaitingIndicator } from "./shared.jsx";
 import {
   GetDeviceState,
+  CheckDevice,
   CatalogDevices,
   RefreshCatalog,
   StartFlashPRP,
@@ -22,6 +23,8 @@ import AdbDeviceCard from "./AdbDeviceCard.jsx";
 import FastbootCard from "./FastbootCard.jsx";
 import PrpDashboard from "./PrpDashboard.jsx";
 import OobeSetup from "./OobeSetup.jsx";
+import StageArt from "./motion/StageArt.jsx";
+import { hubStage } from "./motion/stage.js";
 import FlashPanel from "./FlashPanel.jsx";
 import { findCatalogDevice } from "./catalogMatch.js";
 import { errText } from "./util.js";
@@ -73,7 +76,7 @@ const STATE_UI = {
   adb: { label: "Connected", tone: "ok" },
   fastboot: { label: "Fastboot", tone: "ok" },
   oobe: { label: "First boot", tone: "ok" },
-  prp: { label: "Recovery connected", tone: "ok" },
+  prp: { label: "Recovery detected", tone: "none" },
 };
 
 export default function DeviceHub({ appClass }) {
@@ -83,15 +86,18 @@ export default function DeviceHub({ appClass }) {
   const [catalogError, setCatalogError] = React.useState("");
   const [catalogLoaded, setCatalogLoaded] = React.useState(false);
   const [catalogBusy, setCatalogBusy] = React.useState(false);
+  const [recovery, setRecovery] = React.useState(null);
+  const [setup, setSetup] = React.useState(null);
+  const [booting, setBooting] = React.useState(false);
+  const [checking, setChecking] = React.useState(false);
+  const [checkResult, setCheckResult] = React.useState("");
   const [flash, setFlash] = React.useState(EMPTY_FLASH);
   const [minkernelFlashedPorts, setMinkernelFlashedPorts] = React.useState({});
 
   const aliveRef = React.useRef(true);
-  const deviceRef = React.useRef(null);
   const catalogDevicesRef = React.useRef([]);
   const lastFlashRef = React.useRef(null);
 
-  React.useEffect(() => { deviceRef.current = deviceState; }, [deviceState]);
   React.useEffect(() => { catalogDevicesRef.current = catalogDevices; }, [catalogDevices]);
 
   const loadCatalog = React.useCallback(async () => {
@@ -109,11 +115,23 @@ export default function DeviceHub({ appClass }) {
   }, []);
 
   const refreshDevice = React.useCallback(async () => {
+    if (checking) return;
+    setChecking(true);
+    setCheckResult("");
     try {
-      const st = await GetDeviceState();
-      if (aliveRef.current && st && typeof st === "object") setDeviceState(normalizeDevice(st));
-    } catch (_e) { /* watcher keeps polling */ }
-  }, []);
+      const st = await CheckDevice();
+      if (!st) throw new Error("The device watcher did not respond.");
+      setDeviceState(normalizeDevice(st));
+      const when = new Date().toLocaleTimeString();
+      setCheckResult(st.error || (st.state === "none"
+        ? "No phone detected at " + when + ". Try another USB data cable or port."
+        : "USB checked at " + when + "."));
+    } catch (e) {
+      setCheckResult("USB check failed. " + errText(e));
+    } finally {
+      setChecking(false);
+    }
+  }, [checking]);
 
   const refreshCatalog = React.useCallback(async () => {
     if (catalogBusy) return;
@@ -136,8 +154,8 @@ export default function DeviceHub({ appClass }) {
   }, []);
 
   const startFlashStage = async (stage, method, update) => {
-    const dev = deviceRef.current || {};
-    const catDev = findCatalogDevice(dev, catalogDevicesRef.current);
+    const dev = deviceState || {};
+    const catDev = findCatalogDevice(dev, catalogDevices);
     const port = String(dev.matchedPort || (catDev && catDev.port) || "").trim();
     const chosenMethod = String(method || "").trim();
     const stageKind = stage;
@@ -150,7 +168,7 @@ export default function DeviceHub({ appClass }) {
       });
       return;
     }
-    lastFlashRef.current = { stage: stageKind, port, method: chosenMethod };
+    lastFlashRef.current = { port };
     setFlash({
       ...EMPTY_FLASH,
       active: true,
@@ -160,6 +178,7 @@ export default function DeviceHub({ appClass }) {
       message: stageKind === "minkernel-update" ? "Preparing MinKernel update" : stageKind === "minkernel" ? "Starting MinKernel flash" : "Starting PRP recovery flash",
       port,
       method: chosenMethod,
+      target: dev.model || catDev?.name || port,
     });
     try {
       const id = stageKind === "minkernel-update"
@@ -187,20 +206,12 @@ export default function DeviceHub({ appClass }) {
   const cancelFlash = async () => {
     const id = flash && flash.taskId;
     if (!id) return;
-    setFlash((prev) => ({ ...prev, message: "Cancelling flash" }));
-    try { await CancelTask(id); } catch (_e) { /* error event will follow */ }
-  };
-
-  const retryFlash = () => {
-    const last = lastFlashRef.current;
-    const dev = deviceRef.current || {};
-    const catDev = findCatalogDevice(dev, catalogDevicesRef.current);
-    const port = (flash && flash.port) || (last && last.port) || (catDev && catDev.port) || "";
-    const method = (flash && flash.method) || (last && last.method) || "";
-    const stage = (flash && flash.stage) || (last && last.stage) || "prp";
-    if (stage === "minkernel-update") return;
-    if (port) startFlashStage(stage === "minkernel" ? "minkernel" : "prp", method);
-    else setFlash({ ...EMPTY_FLASH });
+    setFlash(prev => ({ ...prev, cancelling: true, cancelError: "" }));
+    try {
+      if (!await CancelTask(id)) throw new Error("The task is no longer cancellable.");
+    } catch (e) {
+      setFlash(prev => prev.taskId === id ? { ...prev, cancelling: false, cancelError: errText(e) } : prev);
+    }
   };
 
   const dismissFlash = () => {
@@ -216,6 +227,7 @@ export default function DeviceHub({ appClass }) {
     offs.push(onJSON("device:state", (st) => {
       if (!aliveRef.current || !st || typeof st !== "object") return;
       setDeviceState(normalizeDevice(st));
+      setCheckResult("");
       setDeviceLoaded(true);
     }));
 
@@ -303,7 +315,7 @@ export default function DeviceHub({ appClass }) {
       .then((st) => {
         if (aliveRef.current && st && typeof st === "object") setDeviceState(normalizeDevice(st));
       })
-      .catch(() => {})
+      .catch(e => setCheckResult("Couldn’t read USB status. " + errText(e)))
       .finally(() => { if (aliveRef.current) setDeviceLoaded(true); });
 
     loadCatalog();
@@ -317,19 +329,32 @@ export default function DeviceHub({ appClass }) {
 
   const st = deviceState || { state: "none", unlock: "unknown" };
   const stateName = st.state || "none";
+  React.useEffect(() => {
+    if (flash.done && (stateName === "prp" || stateName === "oobe")) setFlash(EMPTY_FLASH);
+  }, [stateName, flash.done]);
   const minkernel = isMinkernelState(st);
   const ui = minkernel ? { label: "MinKernel", tone: "ok" } : STATE_UI[stateName] || STATE_UI.none;
   const matchedDev = findCatalogDevice(st, catalogDevices);
   const matchedPort = String(st.matchedPort || (matchedDev && matchedDev.port) || "").trim().toLowerCase();
   const minkernelFlashed = !!(matchedPort && minkernelFlashedPorts[matchedPort]);
+  // Recovery enriches catalog metadata after connecting. Keep that session mounted.
+  const deviceKey = stateName === "prp" ? "prp:" + (st.prp?.address || st.serial)
+    : JSON.stringify([stateName, st.serial, st.fastboot?.serial, st.mtp?.serial,
+      matchedPort, st.model, matchedDev?.flashMethod, st.unlock, st.fastboot?.product]);
+  const showDevice = !flash.active && !flash.error &&
+    (!flash.done || flash.stage === "minkernel-update" || ["oobe", "prp"].includes(stateName));
+  React.useLayoutEffect(() => { window.scrollTo(0, 0); }, [stateName, showDevice]);
 
-  let title = "No phone connected";
+  const singleTask = !showDevice || stateName === "none" || stateName === "oobe" ||
+    (["adb", "fastboot"].includes(stateName) && !minkernel && st.unlock !== "locked" &&
+      matchedDev && matchedDev.flashMethod !== "qemu" && !flash.done);
+  let title = deviceLoaded ? "Connect your phone" : "Checking USB devices";
   if (minkernel) {
     title = matchedDev?.name || "MinKernel";
   } else if (stateName === "oobe") {
     title = "PeacockOS setup";
   } else if (stateName === "prp") {
-    title = (st.prp && st.prp.name) || (matchedDev && matchedDev.name) || st.model || st.codename || "PRP recovery";
+    title = recovery?.name || st.prp?.name || matchedDev?.name || st.model || st.codename || "PRP recovery";
   } else if (stateName === "adb" || stateName === "adb_unauthorized") {
     title = st.model || (matchedDev && matchedDev.name) || st.manufacturer || "Android device";
   } else if (stateName === "fastboot") {
@@ -339,6 +364,8 @@ export default function DeviceHub({ appClass }) {
   } else if (stateName === "mtp") {
     title = st.model || (st.mtp && st.mtp.product) || (matchedDev && matchedDev.name) || "Android device";
   }
+
+  if (stateName === "none" && !showDevice) title = flash.target || "No phone connected";
 
   let viewBody = null;
   if (!deviceLoaded) {
@@ -352,7 +379,7 @@ export default function DeviceHub({ appClass }) {
   } else if (stateName === "mtp" && !minkernel) {
     viewBody = <AdbEnableWalkthrough deviceState={st} />;
   } else if (stateName === "adb_unauthorized") {
-    viewBody = <AdbUnauthorizedPanel deviceState={st} onRefresh={refreshDevice} />;
+    viewBody = <AdbUnauthorizedPanel checking={checking} onRefresh={refreshDevice} />;
   } else if (stateName === "adb") {
     viewBody = (
       <AdbDeviceCard
@@ -371,6 +398,7 @@ export default function DeviceHub({ appClass }) {
   } else if (stateName === "fastboot" || minkernel) {
     viewBody = (
       <FastbootCard
+        onBooting={setBooting}
         onUpdate={update => startFlashStage("minkernel-update", "fastboot", update)}
         device={st}
         catalogDevices={catalogDevices}
@@ -385,35 +413,20 @@ export default function DeviceHub({ appClass }) {
       />
     );
   } else if (stateName === "oobe") {
-    viewBody = <OobeSetup />;
+    viewBody = <OobeSetup onStage={setSetup} />;
   } else if (stateName === "prp") {
-    viewBody = <PrpDashboard device={st} />;
+    viewBody = <PrpDashboard device={st} onRecoveryChange={setRecovery} />;
   } else {
     viewBody = (
-      <section className="section">
-        <div className="section-head">
-          <div>
-            <h2 className="section-title">Connect your phone</h2>
-            <p className="prose">
-              Plug the phone into this computer with a USB data cable. PeacockOS
-              recognizes it automatically and guides you through the next step.
-            </p>
-          </div>
-          <div className="section-actions">
-            <Btn variant="secondary" onClick={refreshDevice}>Check again</Btn>
-          </div>
-        </div>
+      <section className="section connect-phone">
+        <p className="prose">Peacock will continue automatically when it detects your phone.</p>
         <ol className="steps">
-          <li><span className="step-n">1</span><span>Unlock the phone and connect it with a USB data cable.</span></li>
+          <li><span className="step-n">1</span><span>Unlock your phone and connect it with a <strong>USB data cable</strong>.</span></li>
           <li><span className="step-n">2</span><span>Choose <strong>File transfer</strong> in the USB notification, or turn on <strong>USB debugging</strong> in Developer options.</span></li>
-          <li><span className="step-n">3</span><span>Approve the <strong>Allow USB debugging</strong> prompt on the phone, if one appears.</span></li>
+          <li><span className="step-n">3</span><span>If prompted, tap <strong>Allow USB debugging</strong> on your phone.</span></li>
         </ol>
-        <div className="wait-box">
-          <WaitingIndicator label="Waiting for a phone" />
-          <p className="prose prose-sm">
-            Keep the phone unlocked while it connects. This screen moves on by itself when
-            the phone is ready.
-          </p>
+        <div className="actions">
+          <Btn variant="secondary" disabled={checking} onClick={refreshDevice}>Check again</Btn>
         </div>
       </section>
     );
@@ -422,36 +435,34 @@ export default function DeviceHub({ appClass }) {
   const status = (
     <React.Fragment>
       <span className="sbar-group">PeacockOS {APP_VERSION}</span>
-      <span className="sbar-sep" aria-hidden="true" />
-      <span className="sbar-group">Peacock GUI</span>
-      <span className="sbar-right">
-        <span className="live-dot" aria-hidden="true" />
-        <span>{stateName === "none" ? "Watching for a phone" : ui.label}</span>
-      </span>
+      {stateName === "none" && showDevice && <span className="sbar-right">No phone connected</span>}
     </React.Fragment>
   );
 
   return (
-    <AppShell appClass={appClass} title="Device hub" status={status}>
-      <div className="hub">
+    <AppShell appClass={appClass + " device-hub"} title="Device hub" status={status}>
+      <div className={singleTask ? "hub hub-task" : "hub"} data-mode={stateName}>
         <header className="hub-head">
-          <div className="hub-head-main">
-            <div className="title-row">
-              <h1 className="hub-title">{title}</h1>
-              <span className={"badge " + (ui.tone || "none")}>{ui.label}</span>
-            </div>
-          </div>
+          <h1 className="hub-title">{title}</h1>
+          {flash.active && <span className="connection" role="status">
+            {flash.stage === "prp" ? "PRP recovery" : "MinKernel"}
+          </span>}
+          {showDevice && stateName !== "none" && stateName !== "prp" && <span className={"connection " + ui.tone}>{ui.label}</span>}
+          {stateName === "prp" && recovery?.connected && (
+            <span role="status" className="connection ok">Recovery connected</span>
+          )}
         </header>
+        <StageArt stage={hubStage(stateName, minkernel, flash, recovery?.stage, setup, booting)} />
         <div className="hub-content">
           <FlashPanel
             flash={flash}
             onDismiss={dismissFlash}
             onCancel={cancelFlash}
-            onRetry={retryFlash}
           />
-          <div className="hub-view">
-            {viewBody}
+          <div className="hub-view" key={deviceKey}>
+            {showDevice && viewBody}
           </div>
+          <div role="status" className="check-result">{checking ? "Checking USB devices…" : checkResult}</div>
         </div>
       </div>
     </AppShell>

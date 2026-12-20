@@ -96,10 +96,6 @@ export default function AdbDeviceCard({
       <section className="section">
         <div className="section-head">
           <div>
-            <div className="title-row">
-              <h2 className="section-title">{st.model || "Android phone"}</h2>
-              <span className="badge ok">Connected</span>
-            </div>
             <p className="prose">Checking whether this phone is supported.</p>
           </div>
         </div>
@@ -174,12 +170,11 @@ export default function AdbDeviceCard({
       <div className="section-head">
         <div>
           <div className="title-row">
-            <h2 className="section-title">{st.model || dev.name || "Android phone"}</h2>
-            <span className="badge ok">Connected</span>
+            <h2 className="section-title">{locked ? "Unlock the bootloader" : "Prepare for installation"}</h2>
             {locked && <span className="badge warn">Bootloader locked</span>}
-            {unlocked && <span className="badge ok">Bootloader unlocked</span>}
+            {unlocked && <span className="boot-status">Bootloader unlocked</span>}
           </div>
-          <p className="prose">{statusProse}</p>
+          {(locked || flashWorking) && <p className="prose">{statusProse}</p>}
         </div>
       </div>
 
@@ -221,19 +216,15 @@ export default function AdbDeviceCard({
           </aside>
         </div>
       ) : (
-        <div className="split">
+        <div className="split flash-choice">
           <div>
-            <h3 className="sub-title">
-              {catalogMinkernel
-                ? (alreadyFlashed ? "MinKernel already flashed" : "Flash MinKernel")
-                : "Install PRP recovery"}
-            </h3>
+            <p className="prose">PRP recovery lets you install PeacockOS. After the phone restarts into recovery, you’ll choose a flavor and a disk.</p>
             <p className="prose">
               {catalogMinkernel
                 ? (alreadyFlashed
                   ? "MinKernel was already flashed on this phone. Keep the phone connected so Peacock can continue with PRP recovery."
-                  : `Peacock downloads the signed MinKernel image for ${dev.name}, flashes it to the boot partition, restarts the phone into MinKernel, then downloads and flashes PRP recovery and restarts it into PRP recovery.`)
-                : `Peacock downloads the signed PRP recovery image for ${dev.name}, verifies it, and installs it. The phone then restarts into PRP recovery.`}
+                  : "Peacock writes the signed MinKernel image to the boot partition first.")
+                : "Peacock downloads and verifies the signed recovery image, installs it and restarts the phone."}
             </p>
             <ul className="notes">
               {!unlocked && (
@@ -253,7 +244,7 @@ export default function AdbDeviceCard({
               <li>Keep the phone connected and powered on until the install finishes.</li>
             </ul>
           </div>
-          <aside className="side-box">
+          <aside>
             {catalogMinkernel ? (
               offerMinkernel ? (
                 <Btn variant="primary" onClick={() => setConfirmOpen(true)}>

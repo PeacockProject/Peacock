@@ -2,6 +2,18 @@ import React, { useEffect, useState } from "react";
 import { Btn, WaitingIndicator } from "./shared.jsx";
 import { OOBEFingerprint, OOBEConnect, OOBEDisconnect, OOBEPage, OOBEAnswer } from "./api.js";
 import { errText } from "./util.js";
+import { setupStage } from "./motion/stage.js";
+
+// During setup the phone sends the original blueprint question as the step description.
+const progressLabels = new Map([
+  ["Create your account", "Creating your account"],
+  ["Name this device", "Setting your device name"],
+  ["Set your language", "Setting your language"],
+  ["Set your timezone", "Setting your time zone"],
+  ["Choose a desktop", "Installing your desktop"],
+  ["Mobile session", "Configuring your mobile session"],
+  ["Adding the PeacockOS package repo", "Adding the PeacockOS package repository"],
+]);
 
 function Question({ field, index }) {
   const { type, label, value, required, placeholder } = field;
@@ -30,12 +42,19 @@ function Question({ field, index }) {
   );
 }
 
-export default function OobeSetup() {
+export default function OobeSetup({ onStage }) {
   const [prefix, setPrefix] = useState("");
   const [paired, setPaired] = useState(false);
   const [page, setPage] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const stage = setupStage(page, error);
+  const configuring = stage === "oobe_desktop";
+  const description = configuring
+    ? progressLabels.get(page.description?.trim()) ?? page.description
+    : page?.description;
+  useEffect(() => { onStage(stage); }, [onStage, stage]);
+  useEffect(() => () => onStage(null), [onStage]);
 
   useEffect(() => {
     if (paired) return;
@@ -111,11 +130,13 @@ export default function OobeSetup() {
 
   const reply = action => run(() => OOBEAnswer(page.revision, action, []));
   return (
-    <section className="section split">
+    <section className="section setup">
       <div>
-        <h2 className="section-title">{page?.title || (paired ? "Connected" : "Set up from this computer")}</h2>
+        <h2 className="section-title">
+          {configuring ? "Configuring your device" : page?.title || (paired ? "Connected" : "Set up from this computer")}
+        </h2>
         <p className="prose" aria-live="polite">
-          {paired ? page?.description : prefix ? <>Check that the code on your phone starts with <strong className="mono">{prefix}</strong>. If it matches, enter the last six digits.</> : "Checking the connected phone…"}
+          {paired ? description : prefix ? <>Check that the code on your phone starts with <strong className="mono">{prefix}</strong>. If it matches, enter the last six digits.</> : "Checking the connected phone…"}
         </p>
         {page?.progress >= 0 && <progress style={{ width: "100%" }} max="100" value={page.progress} />}
         {page?.internet && (
@@ -133,7 +154,7 @@ export default function OobeSetup() {
           <span className="hint-line">{page?.forwarding ? "Sharing internet over USB" : "Paired over USB"}</span>
         </div>}
       </div>
-      <form className="side-box" key={page?.revision ?? "pair"} onSubmit={submit}>
+      <form className="setup-form" key={page?.revision ?? "pair"} onSubmit={submit}>
         {!paired ? (
           <label className="field">
             <span className="field-label">Six-digit PIN</span>
@@ -141,7 +162,7 @@ export default function OobeSetup() {
               placeholder="000000" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} disabled={!prefix} />
           </label>
         ) : page?.fields.map((field, i) => <Question key={i} field={field} index={i} />)}
-        {paired && !page?.action && <WaitingIndicator label="Waiting for the phone" />}
+        {paired && !page?.action && !(page?.progress >= 0) && <WaitingIndicator label="Waiting for the phone" />}
         {(error || page?.error) && <div role="alert" className="field-error">{error || page.error}</div>}
         <div className="actions">
           {page?.back && <Btn disabled={busy} onClick={() => reply("back")}>Back</Btn>}

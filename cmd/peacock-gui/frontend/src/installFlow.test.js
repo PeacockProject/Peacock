@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { forwardingActive, installNetworkState } from "./installFlow.js";
+import { forwardingActive, hasReviewedDisk, installNetworkState } from "./installFlow.js";
+
+test("review survives disk reordering but rejects missing or relabeled targets", () => {
+  const disks = [{ id: "a" }, { id: "b", label: "SD (64 GB)" }];
+  assert.ok(hasReviewedDisk(disks, "b", "SD (64 GB)"));
+  assert.ok(hasReviewedDisk(disks.reverse(), "a", "a"));
+  assert.ok(!hasReviewedDisk(disks, "b", "SD (32 GB)"));
+  assert.ok(!hasReviewedDisk(disks, "c", "SD (64 GB)"));
+  assert.ok(!hasReviewedDisk([], "", ""));
+});
 
 test("desktop forwarding makes the phone network optional", () => {
   const st = installNetworkState({ connected: false }, true);

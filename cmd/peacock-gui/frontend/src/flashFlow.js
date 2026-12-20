@@ -155,7 +155,7 @@ export function actionableFlashError(message, stage) {
   if (l.includes("adb")) {
     return "ADB couldn't find an authorized device. Unlock the phone, approve the USB debugging prompt, and press Retry.";
   }
-  return "Flashing stopped with the error below. Fix the cause and press Retry.";
+  return "Check the flash log for the last completed step. Keep the phone connected and press Retry to review the device.";
 }
 
 export function minkernelPlatform({ product, serial } = {}) {
@@ -175,9 +175,12 @@ export function isMinkernelState(st) {
 export function prpRecoveryDecision(info, fb = {}) {
   const boot = ["current", "unavailable"].includes(info?.status);
   const upgrade = info?.status === "outdated";
+  // installedos is independent of the PRP version and mirror availability.
+  const preferContinue = fb.osChecked === true && fb.osInstalled === true;
   return {
     boot,
-    canContinue: boot && !(fb.osChecked && !fb.osInstalled),
+    preferContinue,
+    canContinue: preferContinue || (boot && !fb.osChecked),
     label: boot ? "Reboot into PRP recovery" : upgrade ? "Upgrade PRP recovery" : "Install PRP recovery",
   };
 }

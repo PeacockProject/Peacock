@@ -58,6 +58,7 @@ type App struct {
 	deviceMu      sync.RWMutex
 	deviceState   devicewatch.DeviceState
 	watcherCancel context.CancelFunc
+	deviceChecks  chan chan devicewatch.DeviceState
 
 	// Signed genmirror catalog. catalogClient may be nil when the trust anchor
 	// is missing; catalogErr explains why.

@@ -52,11 +52,9 @@ export default function AdbEnableWalkthrough({ deviceState }) {
         <div>
           <div className="title-row">
             <h2 className="section-title">Turn on USB debugging</h2>
-            <span className="badge warn">File transfer</span>
           </div>
           <p className="prose">
-            {model ? <strong>{model}</strong> : "Your phone"} is connected for file transfer.
-            To install PRP recovery, Peacock needs USB debugging enabled.
+            USB debugging lets this computer prepare your phone for PeacockOS.
           </p>
           <p className="prose prose-sm">
             On {guide.oemLabel}, look in {guide.path}.
@@ -104,24 +102,20 @@ export default function AdbEnableWalkthrough({ deviceState }) {
   );
 }
 
-export function AdbUnauthorizedPanel({ deviceState, onRefresh }) {
-  const st = deviceState || {};
+export function AdbUnauthorizedPanel({ checking, onRefresh }) {
   return (
     <section className="section">
       <div className="section-head">
         <div>
           <div className="title-row">
             <h2 className="section-title">Allow USB debugging on your phone</h2>
-            <span className="badge warn">Approval needed</span>
           </div>
           <p className="prose">
-            Your phone is connected, but this computer hasn&apos;t been authorized yet.
-            Unlock the phone and tap <strong>Allow</strong> on the
-            &quot;Allow USB debugging?&quot; prompt.
+            Only approve this computer if you trust it. Approval gives it access to your phone.
           </p>
         </div>
         <div className="section-actions">
-          {onRefresh && <Btn variant="secondary" onClick={onRefresh}>Check again</Btn>}
+          {onRefresh && <Btn variant="secondary" disabled={checking} onClick={onRefresh}>Check again</Btn>}
         </div>
       </div>
       <div className="split">
@@ -130,14 +124,13 @@ export function AdbUnauthorizedPanel({ deviceState, onRefresh }) {
             <li><span className="step-n">1</span><span>Unlock the phone and keep the screen on.</span></li>
             <li><span className="step-n">2</span><span>Tap <strong>Allow</strong> on the USB debugging prompt.</span></li>
             <li><span className="step-n">3</span><span>If no prompt appears, open Developer options, choose <strong>Revoke USB debugging authorizations</strong>, then reconnect the USB cable.</span></li>
-            <li><span className="step-n">4</span><span>This screen moves on automatically once the phone is authorized.</span></li>
           </ol>
         </div>
         <aside className="side-stack">
           <div className="wait-box">
             <WaitingIndicator label="Waiting for approval" />
             <p className="prose prose-sm">
-              Keep the phone unlocked and connected while you approve the prompt.
+              Peacock continues automatically after approval.
             </p>
           </div>
           <Troubleshooting items={ADB_TROUBLESHOOTING.filter((t) => t.id === "revoke" || t.id === "fingerprint" || t.id === "usb-mode")} />

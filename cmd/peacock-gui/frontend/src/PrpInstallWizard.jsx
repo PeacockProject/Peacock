@@ -16,7 +16,7 @@ import {
   PRPReboot,
 } from "./api.js";
 import { errText, fmtLogTime } from "./util.js";
-import { forwardingActive, installNetworkState } from "./installFlow.js";
+import { forwardingActive, hasReviewedDisk, installNetworkState } from "./installFlow.js";
 
 const STEPS = ["Network", "Flavor and disk", "Confirm", "Install", "Done"];
 
@@ -85,6 +85,8 @@ function ResourceStrip({ resources }) {
 }
 
 export default function PrpInstallWizard({
+  visible,
+  onInstallStage,
   state,
   task,
   taskLogs,
@@ -124,12 +126,33 @@ export default function PrpInstallWizard({
   const [rebootErr, setRebootErr] = React.useState("");
   const [rebootDone, setRebootDone] = React.useState(false);
   const autoSkippedNetworkRef = React.useRef(false);
+  const pendingCheck = React.useRef(null);
+
+  React.useLayoutEffect(() => {
+    return () => { pendingCheck.current = null; };
+  }, [visible, connected, step, disk, flavor]);
+
+  React.useEffect(() => {
+    if (!connected && disk && step < 3) {
+      setDisk("");
+      setStep(1);
+      setStartErr("Recovery disconnected. Reconnect and choose the disk again.");
+    }
+  }, [connected, disk, step]);
 
   const uid = React.useId();
   const installTask = task && task.kind === "install" ? task : null;
   const taskActive = isActiveTask(installTask);
   const taskId = installTask && installTask.id;
   const taskState = installTask && installTask.state;
+
+  React.useEffect(() => {
+    onInstallStage(step);
+  }, [onInstallStage, step]);
+
+  React.useLayoutEffect(() => {
+    if (visible) window.scrollTo(0, 0);
+  }, [step, visible]);
 
   /* Adopt an active or finished install task when it appears or changes. */
   React.useEffect(() => {
@@ -158,9 +181,10 @@ export default function PrpInstallWizard({
     setStep(1);
   }, [forwarding, step]);
 
-  /* Refresh targets each time the flavor and disk step is shown. */
+  const targetLabel = targets.find(t => t.id === disk)?.label || disk;
+  // Never substitute a different disk when a selection disappears.
   React.useEffect(() => {
-    if (step !== 1 || !connected) return undefined;
+    if (!visible || !connected || (step !== 1 && step !== 2)) return undefined;
     let alive = true;
     setTargetsLoading(true);
     setTargetsErr("");
@@ -169,16 +193,21 @@ export default function PrpInstallWizard({
         if (!alive) return;
         const arr = Array.isArray(list) ? list : [];
         setTargets(arr);
-        setDisk((prev) => (arr.some((t) => t.id === prev) ? prev : (arr[0] ? arr[0].id : "")));
+        if (disk && !hasReviewedDisk(arr, disk, targetLabel)) {
+          setDisk("");
+          setStartErr("The selected disk changed. Choose a disk again before continuing.");
+          setStep(1);
+        }
       })
       .catch((e) => {
         if (!alive) return;
         setTargetsErr(errText(e));
         setTargets([]);
+        setStep(1);
       })
       .finally(() => { if (alive) setTargetsLoading(false); });
     return () => { alive = false; };
-  }, [step, connected, targetsNonce]);
+  }, [step, connected, targetsNonce, visible]);
 
   /* Pick a default flavor once the signed catalog arrives. */
   React.useEffect(() => {
@@ -193,13 +222,7 @@ export default function PrpInstallWizard({
   }, [flavorCatalog, state]);
 
   const catalogList = Array.isArray(flavorCatalog) ? flavorCatalog : [];
-  const targetList = targets.length > 0
-    ? targets
-    : ((state && Array.isArray(state.targets) && state.targets) || []);
-  const targetLabel = (() => {
-    const t = targetList.find((x) => x.id === disk);
-    return t ? (t.label || t.id) : disk;
-  })();
+  const targetList = targets;
   const flavorName = (() => {
     const c = catalogList.find((f) => f.id === flavor);
     return c ? (c.name || c.id) : flavor;
@@ -254,12 +277,22 @@ export default function PrpInstallWizard({
   }
 
   async function startInstall() {
-    if (starting || !flavor || !disk || !connected) return;
+    if (starting || !flavor || !disk || !connected || targetsLoading || targetsErr) return;
     setStarting(true);
     setStartErr("");
     setCancelErr("");
     setShowLog(false);
+    const check = Symbol("reviewed disk");
+    pendingCheck.current = check;
     try {
+      const latest = await PRPListTargets();
+      if (pendingCheck.current !== check) return;
+      if (!hasReviewedDisk(latest, disk, targetLabel)) {
+        setDisk("");
+        setStartErr("The selected disk changed. Choose a disk again before continuing.");
+        setStep(1);
+        return;
+      }
       const flavors = catalogList.map((f) => f && f.id).filter(Boolean);
       await PRPStartInstall({ flavor, disk, flavors });
       setStep(3);
@@ -310,7 +343,7 @@ export default function PrpInstallWizard({
   function retryInstall() {
     if (onClearTask) onClearTask();
     setStartErr("");
-    setStep(2);
+    setStep(1);
   }
 
   async function doReboot() {
@@ -328,12 +361,13 @@ export default function PrpInstallWizard({
   }
 
   /* ---- stepper ---- */
-  const lockedSteps = taskActive || step >= 3;
+  const lockedSteps = taskActive || starting || step >= 3;
+  const stopped = step === 4 && taskState !== "done";
   const stepper = (
     <ol className="wizard-steps" aria-label="Install steps">
       {STEPS.map((label, i) => {
         const current = i === step;
-        const done = i < step;
+        const done = i < step && !(stopped && i === 3);
         const canJump = !lockedSteps && i < step && i <= 2;
         const cls = "wizard-step" + (current ? " is-current" : "") + (done ? " is-done" : "");
         return (
@@ -346,7 +380,7 @@ export default function PrpInstallWizard({
             ) : (
               <span className={cls} aria-current={current ? "step" : undefined}>
                 <span className="wizard-step-n">{i + 1}</span>
-                <span className="wizard-step-l">{label}</span>
+                <span className="wizard-step-l">{current && stopped ? "Stopped" : label}</span>
               </span>
             )}
           </li>
@@ -362,34 +396,21 @@ export default function PrpInstallWizard({
   if (step === 0) {
     body = (
       <div className="wizard-body">
-        <div className="wizard-head">
-          <h3 className="sub-title">
-            {netState.kind === "forwarding" ? "Internet is ready" : "Get your phone online"}
-          </h3>
-          <p className="prose">
-            {netState.kind === "forwarding"
-              ? "PeacockOS downloads its packages while it installs. This computer is forwarding its internet connection to the phone, so Wi-Fi is optional."
-              : "PeacockOS downloads its packages while it installs. Connect to Wi-Fi here, or continue if the phone is already online another way."}
-          </p>
+        <div className="network-head">
+          <div>
+            <h3 className="section-title">
+              {netState.kind === "offline" ? "Get your phone online" : "Internet connection"}
+            </h3>
+            <p className="prose" role="status">{netState.detail}</p>
+          </div>
+          {netState.canUseWifi && (
+            <Btn variant="secondary" disabled={scanning || !connected} onClick={runScan}>
+              {scanning ? "Scanning…" : "Scan for networks"}
+            </Btn>
+          )}
         </div>
-
-        <p className="status-line">
-          <span className={"badge" + (netState.kind === "offline" ? "" : " ok")}>
-            {netState.badge}
-          </span>
-          <span>{netState.detail}</span>
-        </p>
         {netState.canUseWifi && (
           <React.Fragment>
-            {netState.kind === "forwarding" && (
-              <p className="prose prose-sm">You can also connect the phone to Wi-Fi instead.</p>
-            )}
-            <div className="actions">
-              <Btn variant="secondary" disabled={scanning || !connected}
-                onClick={scanning ? undefined : runScan}>
-                {scanning ? "Scanning" : "Scan for networks"}
-              </Btn>
-            </div>
             {scanErr && <p className="inline-error" role="alert">{scanErr}</p>}
             {scan.length > 0 && (
               <div className="net-list" role="radiogroup" aria-label="Available networks">
@@ -409,7 +430,7 @@ export default function PrpInstallWizard({
                 ))}
               </div>
             )}
-            <div className="inline-form">
+            <form className="inline-form" onSubmit={e => { e.preventDefault(); if (!netBusy && connected && ssid.trim()) connectWifi(); }}>
               <div className="field-grow">
                 <label className="field-label" htmlFor={`${uid}-ssid`}>Network name</label>
                 <input
@@ -432,11 +453,10 @@ export default function PrpInstallWizard({
                   onChange={(e) => setPsk(e.target.value)}
                 />
               </div>
-              <Btn variant="primary" disabled={!ssid.trim() || netBusy || !connected}
-                onClick={netBusy ? undefined : connectWifi}>
+              <Btn type="submit" variant="primary" disabled={!ssid.trim() || netBusy || !connected}>
                 {netBusy ? "Connecting" : "Connect"}
               </Btn>
-            </div>
+            </form>
             {netMsg && <p className="inline-ok" role="status">{netMsg}</p>}
             {netErr && <p className="inline-error" role="alert">{netErr}</p>}
           </React.Fragment>
@@ -453,10 +473,7 @@ export default function PrpInstallWizard({
     body = (
       <div className="wizard-body">
         <div className="wizard-head">
-          <h3 className="sub-title">Choose a flavor and disk</h3>
-          <p className="prose">
-            Pick the PeacockOS flavor to install and the disk to write it to.
-          </p>
+          <h3 className="section-title">Choose a flavor and disk</h3>
         </div>
         {forwarding && !netConnected && (
           <p className="status-line">
@@ -519,6 +536,7 @@ export default function PrpInstallWizard({
 
         <div className="field">
           <label className="field-label" htmlFor={`${uid}-disk`}>Install to</label>
+          {startErr && <p role="alert" className="inline-error">{startErr}</p>}
           {targetsLoading && targetList.length === 0 ? (
             <WaitingIndicator label="Listing disks" />
           ) : targetsErr ? (
@@ -530,18 +548,23 @@ export default function PrpInstallWizard({
               </div>
             </React.Fragment>
           ) : targetList.length === 0 ? (
-            <p className="prose prose-sm">No installable disks were found on this phone.</p>
+            <>
+              <p className="prose prose-sm">No installable disks were found on this phone.</p>
+              <Btn onClick={() => setTargetsNonce(n => n + 1)}>Check disks again</Btn>
+            </>
           ) : (
             <React.Fragment>
               <select id={`${uid}-disk`} className="inp" value={disk}
-                onChange={(e) => setDisk(e.target.value)}>
+                disabled={targetsLoading || !connected}
+                onChange={(e) => { setDisk(e.target.value); setStartErr(""); }}>
+                <option value="" disabled>Choose a disk</option>
                 {targetList.map((t) => (
                   <option key={t.id} value={t.id}>{t.label || t.id}</option>
                 ))}
               </select>
-              <p className="prose prose-sm">
+              {disk && <p className="prose prose-sm">
                 Everything on <strong>{targetLabel || "this disk"}</strong> will be erased.
-              </p>
+              </p>}
             </React.Fragment>
           )}
         </div>
@@ -553,18 +576,14 @@ export default function PrpInstallWizard({
         <div className="spacer" />
         <Btn variant="primary"
           disabled={!flavor || !disk || targetsLoading || !!targetsErr || !connected}
-          onClick={() => setStep(2)}>Review</Btn>
+          onClick={() => { setStartErr(""); setStep(2); }}>Review</Btn>
       </div>
     );
   } else if (step === 2) {
     body = (
       <div className="wizard-body">
         <div className="wizard-head">
-          <h3 className="sub-title">Ready to install PeacockOS?</h3>
-          <p className="prose">
-            Check the choices below. Installing erases everything on{" "}
-            <strong>{targetLabel || disk}</strong> and cannot be undone.
-          </p>
+          <h3 className="section-title">Review installation</h3>
         </div>
         <dl className="facts facts-grid">
           <div className="fact"><dt>Device</dt><dd>{deviceName}</dd></div>
@@ -574,24 +593,23 @@ export default function PrpInstallWizard({
             <dt>Network</dt>
             <dd>{netState.facts}</dd>
           </div>
-          <div className="fact"><dt>First boot</dt><dd>Account, desktop and timezone</dd></div>
         </dl>
         {startErr && (
           <div className="alert is-error" role="alert">
             <p className="alert-title">Couldn&apos;t start the install.</p>
-            <p className="prose prose-sm">Nothing has been written to the phone.</p>
-            <ErrorDetails text={startErr} />
+            <p className="prose prose-sm">{startErr}</p>
           </div>
         )}
       </div>
     );
     footer = (
       <div className="wizard-foot">
-        <Btn variant="secondary" disabled={starting} onClick={() => setStep(1)}>Back</Btn>
+        <Btn variant="secondary" disabled={starting} onClick={() => { setStartErr(""); setStep(1); }}>Back</Btn>
         <div className="spacer" />
-        <Btn variant="primary" disabled={starting || !connected || !flavor || !disk}
+        <p className="erase-warning">Erasing {targetLabel} deletes all its data. This cannot be undone.</p>
+        <Btn variant="warn" disabled={starting || targetsLoading || !!targetsErr || !connected || !flavor || !disk}
           onClick={startInstall}>
-          {starting ? "Starting" : "Install PeacockOS"}
+          {starting ? "Starting…" : targetsLoading ? "Checking disk…" : "Erase disk and install"}
         </Btn>
       </div>
     );
@@ -604,11 +622,11 @@ export default function PrpInstallWizard({
       <div className="wizard-body">
         <div className="wizard-head">
           <div className="title-row">
-            <h3 className="sub-title">Installing PeacockOS</h3>
+            <h3 className="section-title">Installing PeacockOS</h3>
             <span className="badge warn">In progress</span>
           </div>
           <p className="prose">
-            Installing <strong>{flavorName}</strong> to <strong>{targetLabel || disk}</strong>.
+            {disk && flavorName && <>Installing <strong>{flavorName}</strong> to <strong>{targetLabel}</strong>. </>}
             Keep the phone connected and powered on.
           </p>
         </div>
@@ -672,8 +690,7 @@ export default function PrpInstallWizard({
           <React.Fragment>
             <div className="wizard-head">
               <div className="title-row">
-                <h3 className="sub-title">PeacockOS is installed</h3>
-                <span className="badge ok">Done</span>
+                <h3 className="section-title">PeacockOS is installed</h3>
               </div>
               <p className="prose">
                 <strong>{flavorName}</strong> is installed on this phone. Restart the phone to
@@ -707,11 +724,14 @@ export default function PrpInstallWizard({
                   ? "The install was stopped before it finished."
                   : desktopLost
                     ? "The install stopped because the desktop connection to the phone was lost, so internet forwarding stopped. Try again when the connection is back."
-                    : "The installer stopped before completing. You can try again."}
+                    : logLines.length
+                      ? "Check the install log before retrying. The disk may already contain a partial installation."
+                      : "Check the phone and its network connection before retrying. The disk may already contain a partial installation."}
               </p>
-              {err && err.message && <ErrorDetails text={err.message} />}
+              {installTask?.title && <p className="prose">Last step: {installTask.title}</p>}
+              {err?.message && <p className="prose">{err.message}</p>}
               <div className="alert-acts">
-                <Btn variant="primary" onClick={retryInstall}>Try again</Btn>
+                <Btn variant="primary" onClick={retryInstall}>Review disk and retry</Btn>
                 <Btn variant="secondary" onClick={resetWizard}>Start over</Btn>
               </div>
             </div>

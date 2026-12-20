@@ -17,6 +17,7 @@ import {
   onJSON,
   onText,
 } from "./api.js";
+import { installStage } from "./motion/stage.js";
 import PrpInstallWizard from "./PrpInstallWizard.jsx";
 import FlavorManager from "./FlavorManager.jsx";
 import TerminalPane from "./TerminalPane.jsx";
@@ -55,7 +56,7 @@ const TABS = [
   { id: "logs", label: "Logs" },
 ];
 
-export default function PrpDashboard({ device }) {
+export default function PrpDashboard({ device, onRecoveryChange }) {
   const [snapshot, setSnapshot] = React.useState(null);
   const [state, setState] = React.useState(null);
   const [task, setTask] = React.useState(null);
@@ -67,7 +68,13 @@ export default function PrpDashboard({ device }) {
   const [connectErr, setConnectErr] = React.useState("");
   const [proxy, setProxy] = React.useState({ active: false, proxyUrl: "" });
   const [closedMsg, setClosedMsg] = React.useState("");
+  const [installStep, setInstallStep] = React.useState(0);
+  const installTask = task?.kind === "install" ? task : null;
   const [tab, setTab] = React.useState("install");
+  const stage = !connected
+    ? (connectErr || closedMsg ? "attention" : "prp")
+    : (tab === "install" || installTask ? installStage(installStep, installTask?.state) : "prp");
+
   const [flavorCatalog, setFlavorCatalog] = React.useState(null);
   const [flavorCatalogError, setFlavorCatalogError] = React.useState("");
   const [sessionLog, setSessionLog] = React.useState("");
@@ -103,7 +110,7 @@ export default function PrpDashboard({ device }) {
       }).catch(() => {});
     }
     setTask((prev) => {
-      if (prev && prev.id === t.id) return { ...prev, ...t };
+      if (prev && prev.id === t.id) return { ...prev, ...t, title: t.title || prev.title };
       return t;
     });
   }, []);
@@ -381,7 +388,6 @@ export default function PrpDashboard({ device }) {
   const capabilities = snapshot && snapshot.capabilities;
   const activePrompt = prompts.length > 0 ? prompts[0] : null;
   const waitingPrompts = Math.max(0, prompts.length - 1);
-  const forwardingOn = !!(proxy && proxy.active);
 
   const clearTask = () => {
     if (!task) return;
@@ -415,6 +421,10 @@ export default function PrpDashboard({ device }) {
   };
 
   const disconnected = !connected || connecting;
+  React.useEffect(() => {
+    onRecoveryChange({ stage, connected: !disconnected, name: info.name });
+  }, [onRecoveryChange, stage, disconnected, info.name]);
+  React.useEffect(() => () => onRecoveryChange(null), [onRecoveryChange]);
   const reconnectTitle = connecting && !closedMsg && !connectErr
     ? "Connecting to the phone"
     : closedMsg
@@ -426,45 +436,17 @@ export default function PrpDashboard({ device }) {
 
   return (
     <div className="prp">
-      <section className="section prp-head">
-        <div className="section-head">
-          <div>
-            <div className="title-row">
-              <h2 className="section-title">{name}</h2>
-              <span className={"badge " + (connected ? "ok" : "warn")}>
-                {connected ? "Recovery connected" : (connecting ? "Connecting" : "Disconnected")}
-              </span>
-            </div>
-            <p className="prose">
-              {connected
-                ? "PRP recovery is running on this phone. Install PeacockOS, manage flavors, or open a terminal."
-                : "PeacockOS recovery is on this phone."}
-            </p>
-            {connected && (
-              <p className="status-line">
-                <span className={"badge" + (forwardingOn ? " ok" : "")}>
-                  {forwardingOn ? "Desktop internet forwarding on" : "Desktop internet forwarding off"}
-                </span>
-                <span>
-                  {forwardingOn
-                    ? "Install downloads use this computer's internet. Phone Wi-Fi is optional."
-                    : "Install downloads use the phone's own network. Set up Wi-Fi when asked."}
-                </span>
-              </p>
-            )}
-          </div>
-        </div>
-
-        {disconnected && (
+      {disconnected && (
+        <section className="section prp-head">
           <div className={"alert reconnect " + (connectErr ? "is-error" : "is-info")} role="status">
             <WaitingIndicator label={reconnectTitle} />
             <p className="prose prose-sm">{reconnectDetail}</p>
             <div className="actions">
-              <Btn variant="secondary" disabled={connecting} onClick={connecting ? undefined : tryNow}>Try now</Btn>
+              <Btn variant="secondary" disabled={connecting} onClick={tryNow}>Reconnect to recovery</Btn>
             </div>
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       <div className="tabs" role="tablist" aria-label="PRP dashboard">
         {TABS.map((t, index) => {
@@ -499,8 +481,10 @@ export default function PrpDashboard({ device }) {
         aria-labelledby={`prp-tab-${tab}`}
         tabIndex={0}
       >
-        {tab === "install" && (
+        <div hidden={tab !== "install"}>
           <PrpInstallWizard
+            visible={tab === "install"}
+            onInstallStage={setInstallStep}
             state={state}
             task={task}
             taskLogs={taskLogs}
@@ -514,7 +498,7 @@ export default function PrpDashboard({ device }) {
             onRefreshState={refreshState}
             onClearTask={clearTask}
           />
-        )}
+        </div>
         {tab === "flavors" && (
           <FlavorManager
             state={state}

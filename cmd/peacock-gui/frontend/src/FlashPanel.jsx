@@ -1,11 +1,11 @@
 /* FlashPanel.jsx: live MinKernel / PRP recovery flash progress + log drawer. */
 import React from "react";
-import { Btn, ErrorDetails } from "./shared.jsx";
+import { Btn } from "./shared.jsx";
 import { actionableFlashError } from "./flashFlow.js";
 
 export { actionableFlashError } from "./flashFlow.js";
 
-export default function FlashPanel({ flash, onDismiss, onCancel, onRetry }) {
+export default function FlashPanel({ flash, onDismiss, onCancel }) {
   const [showLog, setShowLog] = React.useState(false);
   const logRef = React.useRef(null);
   const failed = !!flash.error;
@@ -35,13 +35,10 @@ export default function FlashPanel({ flash, onDismiss, onCancel, onRetry }) {
         <div>
           <div className="title-row">
             <h2 className="section-title">{title}</h2>
-            <span className={"badge " + (failed ? "err" : done ? "ok" : "warn")}>
-              {failed ? "Error" : done ? "Complete" : "In progress"}
-            </span>
           </div>
           <p className="prose">
             {failed
-              ? update ? "Check the phone and the flash log before trying another update." : "The flash stopped. Read the guidance below, fix the cause, and press Retry."
+              ? [flash.target, flash.message].filter(Boolean).join(" · ")
               : done
                 ? update ? "Verified MinKernel " + flash.version + " after restart." : (mk
                   ? "MinKernel is installed. The phone is restarting into MinKernel, and Peacock continues with PRP recovery automatically."
@@ -54,7 +51,9 @@ export default function FlashPanel({ flash, onDismiss, onCancel, onRetry }) {
             <span className="pct-num">{pct}</span><span className="pct-sign">%</span>
           </div>
           {active && !update && onCancel && (
-            <Btn variant="subtle" onClick={onCancel}>Cancel flash</Btn>
+            <Btn variant="subtle" disabled={!flash.taskId || flash.cancelling} onClick={onCancel}>
+              {flash.cancelling ? "Cancelling…" : flash.taskId ? "Cancel flash" : "Starting flash…"}
+            </Btn>
           )}
         </div>
       </div>
@@ -64,13 +63,14 @@ export default function FlashPanel({ flash, onDismiss, onCancel, onRetry }) {
         <span style={{ width: pct + "%" }} />
       </div>
 
+      {active && flash.cancelError && <p role="alert">Couldn’t cancel. {flash.cancelError}</p>}
       {failed && (
         <div className="alert is-error" role="alert">
           <p className="alert-title">{actionableFlashError(flash.error, flash.stage)}</p>
-          <ErrorDetails text={flash.error} />
+          {!update && <p className="prose prose-sm">{flash.error}</p>}
+          <p className="prose prose-sm">Review the connected phone and confirm the operation again before writing.</p>
           <div className="alert-acts">
-            {!update && onRetry && <Btn variant="primary" onClick={onRetry}>Retry flash</Btn>}
-            {onDismiss && <Btn variant="ghost" onClick={onDismiss}>Dismiss</Btn>}
+            <Btn variant="primary" onClick={onDismiss}>{update ? "Review phone" : "Retry from device screen"}</Btn>
           </div>
         </div>
       )}

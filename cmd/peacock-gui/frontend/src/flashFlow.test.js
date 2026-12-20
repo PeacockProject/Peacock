@@ -189,12 +189,22 @@ test("PRP recovery decision respects installed state and OS probe", () => {
   assert.equal(prpRecoveryDecision({ status: "outdated" }).label, "Upgrade PRP recovery");
   for (const status of ["current", "unavailable"]) {
     assert.deepEqual(prpRecoveryDecision({ status }), {
-      label: "Reboot into PRP recovery", boot: true, canContinue: true,
+      label: "Reboot into PRP recovery", boot: true, canContinue: true, preferContinue: false,
     });
     assert.ok(!prpRecoveryDecision({ status }, { osChecked: true, osInstalled: false }).canContinue);
   }
   for (const msg of ["MinKernel mode", "MinKernel is already running", "fastboot reboot recovery", "fastboot continue", "fastboot oem boot", "images/index.toml"]) {
     assert.doesNotMatch(actionableFlashError(msg, "prp"), /debugging|adb/i);
+  }
+});
+
+test("only a confirmed bootable OS makes Continue boot primary, independently of PRP", () => {
+  for (const info of [null, ...["unknown", "not_installed", "outdated", "current", "unavailable"].map(status => ({ status }))]) {
+    const installed = prpRecoveryDecision(info, { osChecked: true, osInstalled: true });
+    assert.ok(installed.canContinue && installed.preferContinue);
+    const absent = prpRecoveryDecision(info, { osChecked: true, osInstalled: false });
+    assert.ok(!absent.canContinue && !absent.preferContinue);
+    assert.ok(!prpRecoveryDecision(info, { osChecked: false, osInstalled: true }).preferContinue);
   }
 });
 

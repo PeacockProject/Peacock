@@ -32,6 +32,8 @@ async function getGeneratedApp() {
 // callApp tries the generated module first, then window.go.main.App.
 // Returns null when no binding exists at all.
 async function callApp(method, ...args) {
+  // Generated bindings forward to window.go, which is absent in browser previews.
+  if (!wailsApp()) return null;
   const mod = await getGeneratedApp();
   if (mod && typeof mod[method] === "function") {
     return mod[method](...args);
@@ -94,6 +96,11 @@ export const GetLog = async (channel) => {
 };
 
 /* ---- device watcher + signed genmirror catalog ------------------------- */
+
+export const CheckDevice = async () => {
+  if (!hasBackend()) throw new Error("Open the desktop app to check USB devices.");
+  return callApp("CheckDevice");
+};
 
 export const GetDeviceState = async () => {
   const real = await callApp("GetDeviceState");

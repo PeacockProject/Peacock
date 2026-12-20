@@ -68,6 +68,8 @@ func (a *App) initDeviceServices() {
 	w.MinkernelHint = a.minkernelHintForWatcher
 	w.SkipFastboot = a.flashBusy
 	w.OnState = a.onDeviceState
+	a.deviceChecks = make(chan chan devicewatch.DeviceState)
+	w.Checks = a.deviceChecks
 	w.ProbeTimeout = 2 * time.Second
 	w.Interval = 500 * time.Millisecond
 	w.Debounce = 450 * time.Millisecond
@@ -75,6 +77,24 @@ func (a *App) initDeviceServices() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.watcherCancel = cancel
 	go w.Run(ctx)
+}
+
+// CheckDevice waits for a fresh probe without bypassing the watcher's debounce.
+func (a *App) CheckDevice() (devicewatch.DeviceState, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	reply := make(chan devicewatch.DeviceState, 1)
+	select {
+	case a.deviceChecks <- reply:
+	case <-ctx.Done():
+		return devicewatch.DeviceState{}, fmt.Errorf("device watcher did not respond")
+	}
+	select {
+	case st := <-reply:
+		return st, nil
+	case <-ctx.Done():
+		return devicewatch.DeviceState{}, fmt.Errorf("USB check timed out")
+	}
 }
 
 // GetDeviceState returns the last watcher state. Wails-bound.
