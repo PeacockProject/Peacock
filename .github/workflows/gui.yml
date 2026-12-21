@@ -22,7 +22,7 @@ jobs:
           - { os: windows, arch: amd64, runner: ubuntu-24.04 }
           - { os: windows, arch: arm64, runner: ubuntu-24.04 }
           - { os: darwin, arch: amd64, runner: macos-26-intel }
-          - { os: darwin, arch: arm64, runner: macos-26 }
+          - { os: darwin, arch: arm64, runner: macos-26-intel }
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -88,5 +88,5 @@ jobs:
 
           Choose amd64 for Intel/AMD x86-64 or arm64 for 64-bit ARM.
           Linux requires GTK 3 and WebKitGTK 4.1. Keep ftr beside the executable.
-          Windows and macOS builds are unsigned and require adb and fastboot on PATH (Heimdall for Samsung).
+          Windows and macOS builds have no verified publisher and require adb and fastboot on PATH (Heimdall for Samsung).
           Linux is required for chroot builds and MinKernel in-place updates."

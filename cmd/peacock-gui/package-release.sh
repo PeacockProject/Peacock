@@ -27,6 +27,7 @@ case "$GOOS" in
     app="$stage/Peacock GUI.app"
     mkdir -p "$app/Contents/MacOS"
     build_gui "$app/Contents/MacOS/peacock-gui"
+    lipo "$app/Contents/MacOS/peacock-gui" -verify_arch "${GOARCH/amd64/x86_64}"
     cat >"$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
