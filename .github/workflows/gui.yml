@@ -21,8 +21,8 @@ jobs:
           - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
           - { os: windows, arch: amd64, runner: ubuntu-24.04 }
           - { os: windows, arch: arm64, runner: ubuntu-24.04 }
-          - { os: darwin, arch: amd64, runner: macos-15 }
-          - { os: darwin, arch: arm64, runner: macos-15 }
+          - { os: darwin, arch: amd64, runner: macos-26-intel }
+          - { os: darwin, arch: arm64, runner: macos-26 }
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
