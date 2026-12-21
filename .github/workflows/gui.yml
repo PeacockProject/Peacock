@@ -1,0 +1,92 @@
+name: Peacock GUI
+on:
+  push:
+    branches: [master]
+    tags: ['gui-v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.os }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: amd64, runner: ubuntu-24.04 }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { os: windows, arch: amd64, runner: ubuntu-24.04 }
+          - { os: windows, arch: arm64, runner: ubuntu-24.04 }
+          - { os: darwin, arch: amd64, runner: macos-15 }
+          - { os: darwin, arch: arm64, runner: macos-15 }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cmd/peacock-gui/frontend/package-lock.json
+      - name: Test and bundle the frontend
+        working-directory: cmd/peacock-gui/frontend
+        run: |
+          npm ci
+          node --test src/*.test.js
+          npm run build
+      - uses: actions/checkout@v6
+        if: matrix.os == 'linux'
+        with:
+          repository: PeacockProject/feather
+          ref: c8cd72bfa348f8efe871bbb53ac87cede040be50
+          path: feather
+      - name: Prepare Linux dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+          make -C feather ftr
+          go test ./cmd/peacock-gui ./internal/adb ./internal/runner ./internal/pipeline ./internal/sandbox
+      - name: Package the Wails app
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+        run: bash cmd/peacock-gui/package-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peacock-gui-${{ matrix.os }}-${{ matrix.arch }}
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gui-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish all six builds
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(find . -type f | wc -l)" -eq 6
+          sha256sum peacock-gui-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Peacock GUI ${GITHUB_REF_NAME#gui-}" --latest --notes "
+          **Development only. Peacock OS is far from ready for everyday use and comes with no warranty.**
+          Unlocking erases phone data. Flashing can prevent boot. Back up your files first.
+
+          Choose amd64 for Intel/AMD x86-64 or arm64 for 64-bit ARM.
+          Linux requires GTK 3 and WebKitGTK 4.1. Keep ftr beside the executable.
+          Windows and macOS builds are unsigned and require adb and fastboot on PATH (Heimdall for Samsung).
+          Linux is required for chroot builds and MinKernel in-place updates."

@@ -6,6 +6,7 @@
  * flavor blueprint, so the installer never asks for them. */
 import React from "react";
 import { Btn, ErrorDetails, WaitingIndicator } from "./shared.jsx";
+import { InstallWarning } from "./InstallWarning.jsx";
 import { ConfirmModal } from "./Dialogs.jsx";
 import {
   PRPListTargets,
@@ -606,6 +607,7 @@ export default function PrpInstallWizard({
       <div className="wizard-foot">
         <Btn variant="secondary" disabled={starting} onClick={() => { setStartErr(""); setStep(1); }}>Back</Btn>
         <div className="spacer" />
+        <InstallWarning />
         <p className="erase-warning">Erasing {targetLabel} deletes all its data. This cannot be undone.</p>
         <Btn variant="warn" disabled={starting || targetsLoading || !!targetsErr || !connected || !flavor || !disk}
           onClick={startInstall}>

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -658,6 +659,22 @@ func TestMinKernelBoot(t *testing.T) {
 			}
 		} else if len(r.calls) != 2 || !r.has("fastboot", strings.Fields("-s serial "+tc.args)...) {
 			t.Fatal(r.calls)
+		}
+	}
+}
+
+func TestFlashCommandHostAndChroot(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		root string
+		want []string
+	}{
+		{"", []string{"fastboot", "-s", "daisy", "flash", "boot_a", "path with spaces.img"}},
+		{"/flash", []string{"sudo", "chroot", "/flash", "/usr/bin/fastboot", "-s", "daisy", "flash", "boot_a", "path with spaces.img"}},
+	} {
+		cmd := flashCommand(ctx, tc.root, "fastboot", "-s", "daisy", "flash", "boot_a", "path with spaces.img")
+		if !slices.Equal(cmd.Args, tc.want) {
+			t.Errorf("root %q: got %q, want %q", tc.root, cmd.Args, tc.want)
 		}
 	}
 }

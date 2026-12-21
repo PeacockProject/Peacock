@@ -8,8 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
+
+	"peacock/internal/procgroup"
 )
 
 var (
@@ -248,10 +249,7 @@ func runCmdWithPrefix(cmd *exec.Cmd, withPrefix bool) error {
 	}
 
 	// Ensure separate process group for signal cleanup.
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	cmd.SysProcAttr.Setpgid = true
+	procgroup.Configure(cmd)
 
 	if err := cmd.Start(); err != nil {
 		return err
@@ -266,12 +264,12 @@ func runCmdWithPrefix(cmd *exec.Cmd, withPrefix bool) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		_ = procgroup.Terminate(cmd.Process.Pid)
 		select {
 		case err := <-done:
 			return err
 		case <-time.After(2 * time.Second):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = procgroup.KillGroup(cmd.Process.Pid)
 			// Don't block forever on Wait(): a process wedged in
 			// uninterruptible (D-state) sleep won't reap even on SIGKILL, and
 			// `return <-done` would hang the whole cancel/build. Bound the

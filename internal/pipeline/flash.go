@@ -139,6 +139,9 @@ func writeChrootFile(root, rel, content string) error {
 // Returns a cleanup that drops the per-call /dev/bus/usb bind (the /sys bind is
 // stable and intentionally left in place).
 func mountUSB(root string) (func(), error) {
+	if root == "" {
+		return func() {}, nil
+	}
 	usbTarget := filepath.Join(root, "dev", "bus", "usb")
 	sysTarget := filepath.Join(root, "sys")
 	for _, t := range []string{usbTarget, sysTarget} {
@@ -187,7 +190,7 @@ func FlashDetect(ctx context.Context, root, tool string) ([]string, error) {
 		// `heimdall detect` exits 0 and prints "Device detected" when a phone
 		// is in Download Mode, non-zero otherwise. Absolute path: the chroot
 		// exec doesn't resolve /usr/bin via PATH under sudo.
-		cmd := exec.CommandContext(ctx, "sudo", "chroot", root, "/usr/bin/heimdall", "detect")
+		cmd := flashCommand(ctx, root, "heimdall", "detect")
 		configureCmdCancel(cmd)
 		cmd.Stdout = &out
 		cmd.Stderr = &out
@@ -201,7 +204,7 @@ func FlashDetect(ctx context.Context, root, tool string) ([]string, error) {
 		return nil, nil
 	}
 
-	cmd := exec.CommandContext(ctx, "sudo", "chroot", root, "/usr/bin/fastboot", "devices")
+	cmd := flashCommand(ctx, root, "fastboot", "devices")
 	configureCmdCancel(cmd)
 	cmd.Stdout = &out
 	cmd.Stderr = &out

@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package procgroup terminates a command's whole process group, including
 // children running as root under sudo (for example fastboot inside the flash
 // chroot) that an unprivileged GUI process cannot signal directly.
@@ -39,3 +41,12 @@ func KillGroup(pid int) error {
 	}
 	return err
 }
+
+func Configure(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
+}
+
+func Terminate(pid int) error { return syscall.Kill(-pid, syscall.SIGTERM) }

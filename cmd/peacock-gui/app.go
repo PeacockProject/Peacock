@@ -11,6 +11,7 @@ import (
 	"context"
 	"io"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	"peacock/internal/adb"
@@ -112,15 +113,16 @@ func NewApp() *App {
 // after the webview is ready, handing us a context that's valid
 // for the lifetime of the window. EventsEmit / EventsOn use it.
 //
-// We also kick EnsureBuildPrivileges here so the polkit / osascript
-// dialog (Linux / macOS) pops at GUI launch rather than blocking the
+// Acquire Linux chroot privileges at launch to avoid blocking the
 // first build attempt mid-pipeline. Any error is stashed on the App
 // struct and surfaced to the frontend via PrivilegeError(); we don't
 // fail startup so the user can still see Host check / device pages.
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	if err := EnsureBuildPrivileges(ctx); err != nil {
-		a.privilegeErr = err.Error()
+	if runtime.GOOS == "linux" {
+		if err := EnsureBuildPrivileges(ctx); err != nil {
+			a.privilegeErr = err.Error()
+		}
 	}
 	a.initDeviceServices()
 }

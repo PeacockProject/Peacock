@@ -9,7 +9,7 @@ import { Btn, ErrorDetails, WaitingIndicator } from "./shared.jsx";
 import { ConfirmModal } from "./Dialogs.jsx";
 import { unlockGuideFor } from "./adbWalkthroughs.js";
 import { findCatalogDevice, DOCS_URL } from "./catalogMatch.js";
-import InlineText from "./InlineText.jsx";
+import { InstallWarning, UnlockGuide } from "./InstallWarning.jsx";
 import {
   catalogUsesMinkernel,
   canOfferMinkernelFlash,
@@ -193,15 +193,7 @@ export default function AdbDeviceCard({
         <div className="split">
           <div>
             <h3 className="sub-title">{guide.title}</h3>
-            <p className="prose">{guide.blurb}</p>
-            <ol className="steps">
-              {guide.steps.map((s, i) => (
-                <li key={i}><span className="step-n">{i + 1}</span><span><InlineText text={s} /></span></li>
-              ))}
-            </ol>
-            <ul className="notes">
-              <li className="warn">Unlocking the bootloader erases all data on the phone. Back up anything important first.</li>
-            </ul>
+            <UnlockGuide guide={guide} />
           </div>
           <aside className="side-stack">
             <div className="wait-box">
@@ -278,6 +270,7 @@ export default function AdbDeviceCard({
         onConfirm={doFlash}
         onCancel={() => setConfirmOpen(false)}
       >
+        <InstallWarning />
         {confirmMinkernel ? (
           <>
             <p className="modal-body">

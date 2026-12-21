@@ -181,6 +181,9 @@ func (d daisyUpdater) run(ctx context.Context, serial, image, installed, target 
 }
 
 func UpdateDaisyMinkernel(ctx context.Context, root, serial, path, installed, target, digest string, progress FlashProgress) error {
+	if root == "" {
+		return fmt.Errorf("MinKernel updates require Linux USB port tracking")
+	}
 	staged, cleanup, err := stageChrootFiles(root, FlashPlan{BootloaderImage: path})
 	if err != nil {
 		return err

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 
 	"peacock/internal/procgroup"
@@ -74,7 +73,7 @@ func execRun(ctx context.Context, argv []string) ([]byte, []byte, error) {
 		return nil, nil, fmt.Errorf("empty command")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	procgroup.Configure(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

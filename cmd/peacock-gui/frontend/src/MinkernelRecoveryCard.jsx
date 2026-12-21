@@ -1,5 +1,6 @@
 import React from "react";
 import { Btn, ErrorDetails, WaitingIndicator } from "./shared.jsx";
+import { InstallWarning } from "./InstallWarning.jsx";
 import { ConfirmModal } from "./Dialogs.jsx";
 import { GetPRPRecoveryInfo, RebootPRPRecovery, ContinueMinkernelBoot } from "./api.js";
 import { fastbootInstallStatus, prpProbeMessage, prpRecoveryDecision } from "./flashFlow.js";
@@ -99,6 +100,7 @@ export default function MinkernelRecoveryCard({ dev, fb, onFlash, onUpdate, onRe
           setConfirm(false);
           if (!disabled && !boot) onFlash(dev.flashMethod);
         }}>
+        <InstallWarning />
         <p className="modal-body">Peacock will verify and flash the signed PRP recovery image for {dev.name}, then restart the phone into recovery. Keep the USB cable connected.</p>
       </ConfirmModal>
       <ConfirmModal open={confirm === "update" && !disabled && !!fb.minkernelVersion && info?.updateAvailable}
@@ -108,6 +110,7 @@ export default function MinkernelRecoveryCard({ dev, fb, onFlash, onUpdate, onRe
           setConfirm(false);
           if (!disabled && fb.minkernelVersion && info?.updateAvailable) onUpdate({ installed: fb.minkernelVersion, latest: info.latestMinkernel });
         }}>
+        <InstallWarning />
         <p className="modal-body">MinKernel will write and verify its own boot image. PRP recovery and PeacockOS are outside the update area.</p>
         <p className="modal-body">Keep the phone connected and leave the volume buttons released until Peacock verifies the version after restart. Interrupting the write could prevent boot.</p>
       </ConfirmModal>

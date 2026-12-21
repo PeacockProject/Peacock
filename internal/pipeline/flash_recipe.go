@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"peacock/internal/catalog"
@@ -91,7 +90,7 @@ func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, 
 // real fastboot child alive if only sudo is killed, holding the USB device.
 // procgroup escalates via sudo because the child runs as root.
 func configureCmdCancel(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	procgroup.Configure(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
@@ -112,8 +111,11 @@ func isFastbootProbe(args []string) bool {
 	return args[2] == "getvar" || (args[2] == "oem" && (args[3] == "installedprp" || args[3] == "installedos"))
 }
 
-func (r *chrootToolRunner) Run(ctx context.Context, tool string, args ...string) ([]byte, []byte, error) {
-	argv := []string{"chroot", r.root}
+func flashCommand(ctx context.Context, root, tool string, args ...string) *exec.Cmd {
+	if root == "" {
+		return exec.CommandContext(ctx, tool, args...)
+	}
+	argv := []string{"chroot", root}
 	// sudo may put its privileged child in a different process group.
 	// Give read-only probes their own deadline inside Alpine so a missing
 	// device cannot leave fastboot waiting after the watcher times out.
@@ -125,7 +127,11 @@ func (r *chrootToolRunner) Run(ctx context.Context, tool string, args ...string)
 	}
 	argv = append(argv, "/usr/bin/"+tool)
 	argv = append(argv, args...)
-	cmd := exec.CommandContext(ctx, "sudo", argv...)
+	return exec.CommandContext(ctx, "sudo", argv...)
+}
+
+func (r *chrootToolRunner) Run(ctx context.Context, tool string, args ...string) ([]byte, []byte, error) {
+	cmd := flashCommand(ctx, r.root, tool, args...)
 	configureCmdCancel(cmd)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
@@ -341,7 +347,7 @@ func FlashPRP(ctx context.Context, root, serial string, plan FlashPlan, progress
 	// rewrite only the command arguments; plan.Image stays the host path so
 	// adb-dd can hash it locally.
 	method := strings.ToLower(strings.TrimSpace(plan.Method))
-	if method != "qemu" {
+	if root != "" && method != "qemu" {
 		staged, stageCleanup, err := stageChrootFiles(root, plan)
 		if err != nil {
 			return err

@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -52,6 +53,10 @@ func (a *App) setFlashLog() {
 // per session and returns its root. The first call is slow — it downloads and
 // installs the tools — so subsequent detection polls reuse the cached root.
 func ensureFlasher() (string, error) {
+	// An empty root selects native platform tools on hosts without Linux mounts.
+	if runtime.GOOS != "linux" {
+		return "", nil
+	}
 	flashMu.Lock()
 	defer flashMu.Unlock()
 	if flashRootCache != "" {
