@@ -24,6 +24,8 @@ case "$GOOS" in
     ;;
   darwin)
     export CGO_ENABLED=1
+    export CGO_LDFLAGS="-framework UniformTypeIdentifiers"
+    export MACOSX_DEPLOYMENT_TARGET=11.0
     app="$stage/Peacock GUI.app"
     mkdir -p "$app/Contents/MacOS"
     build_gui "$app/Contents/MacOS/peacock-gui"
