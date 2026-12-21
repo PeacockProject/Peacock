@@ -221,15 +221,6 @@ func (r *Runner) runInitramfsPhase(
 	// Define root partition label for init script
 	rootLabel := "ROOT"
 
-	// Try to find resize2fs (for rootfs resizing in initramfs)
-	resize2fsPath := ""
-	for _, path := range []string{"/usr/sbin/resize2fs", "/sbin/resize2fs", "/usr/bin/resize2fs"} {
-		if _, err := os.Stat(path); err == nil {
-			resize2fsPath = path
-			break
-		}
-	}
-
 	initramfsPath := filepath.Join(workDir, "initramfs.cpio.gz")
 	// Boot-model flip: the initramfs hands off to the BASE, whose /sbin/init is
 	// peacock-init — NOT the flavor's init. So the initramfs always uses the
@@ -246,9 +237,6 @@ func (r *Runner) runInitramfsPhase(
 		"--root-label", rootLabel,
 		"--busybox", busyboxPath,
 		"--output", initramfsPath,
-	}
-	if resize2fsPath != "" {
-		mkinitfsArgs = append(mkinitfsArgs, "--resize2fs", resize2fsPath)
 	}
 	if splashPath != "" {
 		mkinitfsArgs = append(mkinitfsArgs, "--splash", splashPath)
