@@ -317,6 +317,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 }
 .section-title + .prose,.section-head .title-row + .prose{margin-top:8px}
 .section-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.refresh-status{margin-top:10px}
 .sub-title{
   margin:0;font-family:var(--sans);font-size:1rem;font-weight:600;
   line-height:1.35;color:var(--ink);

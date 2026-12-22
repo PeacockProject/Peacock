@@ -77,4 +77,4 @@ export function productMatches(require, actual) {
   return act === req || act.startsWith(req);
 }
 
-export const DOCS_URL = "https://wiki.peacockos.org/recovery";
+export const DOCS_URL = "https://wiki.peacockos.org";

@@ -86,6 +86,7 @@ export default function DeviceHub({ appClass }) {
   const [catalogError, setCatalogError] = React.useState("");
   const [catalogLoaded, setCatalogLoaded] = React.useState(false);
   const [catalogBusy, setCatalogBusy] = React.useState(false);
+  const [catalogNotice, setCatalogNotice] = React.useState("");
   const [recovery, setRecovery] = React.useState(null);
   const [setup, setSetup] = React.useState(null);
   const [booting, setBooting] = React.useState(false);
@@ -103,14 +104,16 @@ export default function DeviceHub({ appClass }) {
   const loadCatalog = React.useCallback(async () => {
     try {
       const list = await CatalogDevices();
-      if (!aliveRef.current) return;
+      if (!aliveRef.current) return false;
       setCatalogDevices(Array.isArray(list) ? list : []);
       setCatalogError("");
       setCatalogLoaded(true);
+      return true;
     } catch (e) {
-      if (!aliveRef.current) return;
+      if (!aliveRef.current) return false;
       setCatalogError(errText(e));
       setCatalogLoaded(true);
+      return false;
     }
   }, []);
 
@@ -136,11 +139,30 @@ export default function DeviceHub({ appClass }) {
   const refreshCatalog = React.useCallback(async () => {
     if (catalogBusy) return;
     setCatalogBusy(true);
+    setCatalogNotice("");
+    let status = null;
+    let refreshError = null;
+    let notice = "";
     try {
-      await RefreshCatalog();
-    } catch (_e) { /* loadCatalog reports the signed-cache/catalog error */ }
-    await loadCatalog();
-    if (aliveRef.current) setCatalogBusy(false);
+      try {
+        status = await RefreshCatalog();
+      } catch (e) {
+        refreshError = e;
+      }
+      const loaded = await loadCatalog();
+      if (loaded) {
+        if (refreshError || (status && status.error)) {
+          notice = "The mirror couldn’t be reached. Peacock is using the verified cached device list.";
+        } else {
+          notice = "Device list refreshed at " + new Date().toLocaleTimeString() + ".";
+        }
+      }
+    } finally {
+      if (aliveRef.current) {
+        setCatalogBusy(false);
+        if (notice) setCatalogNotice(notice);
+      }
+    }
   }, [catalogBusy, loadCatalog]);
 
   const markMinkernelFlashedPort = React.useCallback((port) => {
@@ -387,6 +409,8 @@ export default function DeviceHub({ appClass }) {
         catalogDevices={catalogDevices}
         catalogLoaded={catalogLoaded}
         catalogError={catalogError}
+        catalogBusy={catalogBusy}
+        catalogNotice={catalogNotice}
         onRefreshCatalog={refreshCatalog}
         onRecheck={refreshDevice}
         onFlash={startFlash}
@@ -404,6 +428,8 @@ export default function DeviceHub({ appClass }) {
         catalogDevices={catalogDevices}
         catalogLoaded={catalogLoaded}
         catalogError={catalogError}
+        catalogBusy={catalogBusy}
+        catalogNotice={catalogNotice}
         onRefreshCatalog={refreshCatalog}
         onRecheck={refreshDevice}
         onFlash={startFlash}

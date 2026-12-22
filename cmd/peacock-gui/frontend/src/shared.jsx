@@ -1,5 +1,6 @@
 /* shared.jsx: Peacock GUI shared atoms + shell */
 import React from "react";
+import { openExternalURL } from "./externalLink.js";
 
 const PKBASE = import.meta.env.BASE_URL;
 export const FULL = PKBASE + "assets/peacock-full.svg";
@@ -89,6 +90,17 @@ export function WaitingIndicator({ label }) {
       <span className="activity-mark" aria-hidden="true" />
       <span>{label}</span>
     </div>
+  );
+}
+
+export function ExternalLink({ href, className, children }) {
+  const handleClick = (e) => {
+    if (openExternalURL(href)) e.preventDefault();
+  };
+  return (
+    <a className={className} href={href} target="_blank" rel="noreferrer" onClick={handleClick}>
+      {children}
+    </a>
   );
 }
 

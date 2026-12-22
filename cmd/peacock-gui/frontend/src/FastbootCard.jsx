@@ -8,7 +8,7 @@
  * mode transitions. */
 import MinkernelRecoveryCard from "./MinkernelRecoveryCard.jsx";
 import React from "react";
-import { Btn, ErrorDetails, WaitingIndicator } from "./shared.jsx";
+import { Btn, ErrorDetails, ExternalLink, WaitingIndicator } from "./shared.jsx";
 import { ConfirmModal } from "./Dialogs.jsx";
 import { unlockGuideFor } from "./adbWalkthroughs.js";
 import { findCatalogDevice, productMatches, DOCS_URL } from "./catalogMatch.js";
@@ -28,6 +28,8 @@ export default function FastbootCard({
   catalogDevices,
   catalogLoaded,
   catalogError,
+  catalogBusy,
+  catalogNotice,
   onRefreshCatalog,
   onRecheck,
   onFlash,
@@ -87,9 +89,15 @@ export default function FastbootCard({
               list. Check your internet connection and try again.
             </p>
             <ErrorDetails text={catalogError} />
+            {catalogBusy && <div className="refresh-status"><WaitingIndicator label="Refreshing device list" /></div>}
+            {!catalogBusy && catalogNotice && <p className="prose prose-sm refresh-status" role="status">{catalogNotice}</p>}
           </div>
           <div className="section-actions">
-            {onRefreshCatalog && <Btn variant="secondary" onClick={onRefreshCatalog}>Try again</Btn>}
+            {onRefreshCatalog && (
+              <Btn variant="secondary" onClick={onRefreshCatalog} disabled={catalogBusy}>
+                {catalogBusy ? "Refreshing…" : "Try again"}
+              </Btn>
+            )}
           </div>
         </div>
       </section>
@@ -143,12 +151,18 @@ export default function FastbootCard({
           </div>
           <aside className="side-box">
             <div className="actions">
-              <a className="doclink" href={DOCS_URL} target="_blank" rel="noreferrer">
+              <ExternalLink className="doclink" href={DOCS_URL}>
                 Supported devices and recovery docs
-                <span className="sr-only"> (opens in a new tab)</span>
-              </a>
-              {onRefreshCatalog && <Btn variant="secondary" onClick={onRefreshCatalog}>Refresh device list</Btn>}
+                <span className="sr-only"> (opens in your browser)</span>
+              </ExternalLink>
+              {onRefreshCatalog && (
+                <Btn variant="secondary" onClick={onRefreshCatalog} disabled={catalogBusy}>
+                  {catalogBusy ? "Refreshing…" : "Refresh device list"}
+                </Btn>
+              )}
             </div>
+            {catalogBusy && <WaitingIndicator label="Refreshing device list" />}
+            {!catalogBusy && catalogNotice && <p className="fineprint" role="status">{catalogNotice}</p>}
           </aside>
         </div>
       </section>
