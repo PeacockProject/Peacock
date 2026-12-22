@@ -98,7 +98,8 @@ type PackageFetcher struct {
 	// packages.request has no repoUrl.
 	BaseURL string
 	// Key verifies the repo index and archives. When nil, KeyPath is loaded
-	// (or catalog.DefaultPubKeyPath when empty).
+	// (or catalog.DefaultPublicKey when empty: local override, then the
+	// compiled-in genmirror key).
 	Key     *catalog.PublicKey
 	KeyPath string
 	// CacheDir stores verified index/archives. Defaults to
@@ -130,10 +131,11 @@ func (f *PackageFetcher) publicKey() (*catalog.PublicKey, error) {
 	}
 	keyPath := f.KeyPath
 	if keyPath == "" {
-		keyPath = catalog.DefaultPubKeyPath()
-	}
-	if keyPath == "" {
-		return nil, errors.New("prp: genmirror public key not configured")
+		key, err := catalog.DefaultPublicKey()
+		if err != nil {
+			return nil, fmt.Errorf("prp: loading genmirror public key: %w", err)
+		}
+		return key, nil
 	}
 	return catalog.LoadPublicKey(keyPath)
 }

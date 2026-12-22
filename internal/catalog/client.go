@@ -71,7 +71,8 @@ type Client struct {
 	lastNetErr error
 }
 
-// New builds a Client, filling defaults and resolving the trust anchor.
+// New builds a Client, filling defaults and resolving any trust-anchor
+// override. With no override it falls back to the compiled-in key.
 func New(opts Options) (*Client, error) {
 	c := &Client{
 		baseURL:    strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
@@ -92,9 +93,6 @@ func New(opts Options) (*Client, error) {
 	}
 	if c.pubKeyPath == "" {
 		c.pubKeyPath = DefaultPubKeyPath()
-	}
-	if c.pubKeyPath == "" {
-		return nil, errors.New("catalog: genmirror public key not found (set PEACOCK_GENMIRROR_PUBKEY)")
 	}
 	if c.http == nil {
 		c.http = &http.Client{Timeout: 30 * time.Second}
@@ -117,9 +115,10 @@ func DefaultCacheDir() string {
 	return filepath.Join(home, ".local", "var", "peacock", "catalog")
 }
 
-// DefaultPubKeyPath locates the baked-in genmirror trust anchor, mirroring
-// pipeline.findGenmirrorPubKey: env override, maintainer var dir, then the PRP
-// checkout vendored next to peacock-ports.
+// DefaultPubKeyPath locates an optional genmirror trust-anchor override,
+// mirroring pipeline.findGenmirrorPubKey: env override, maintainer var dir,
+// then the PRP checkout vendored next to peacock-ports. An empty result means
+// callers should use the copy embedded in the binary.
 func DefaultPubKeyPath() string {
 	if p := strings.TrimSpace(os.Getenv("PEACOCK_GENMIRROR_PUBKEY")); p != "" {
 		if fileExists(p) {
@@ -160,9 +159,18 @@ func (c *Client) PublicKey() (*PublicKey, error) {
 	if c.pubKey != nil {
 		return c.pubKey, nil
 	}
-	pk, err := LoadPublicKey(c.pubKeyPath)
-	if err != nil {
-		return nil, fmt.Errorf("catalog: loading trust anchor %s: %w", c.pubKeyPath, err)
+	var pk *PublicKey
+	var err error
+	if c.pubKeyPath != "" {
+		pk, err = LoadPublicKey(c.pubKeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("catalog: loading trust anchor %s: %w", c.pubKeyPath, err)
+		}
+	} else {
+		pk, err = EmbeddedPublicKey()
+		if err != nil {
+			return nil, fmt.Errorf("catalog: %w", err)
+		}
 	}
 	c.pubKey = pk
 	return pk, nil

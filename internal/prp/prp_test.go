@@ -1061,3 +1061,18 @@ func TestCompareFeatherVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestPackageFetcherDefaultKeyFallback(t *testing.T) {
+	t.Setenv("PEACOCK_GENMIRROR_PUBKEY", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PEACOCK_PORTS_DIR", t.TempDir())
+
+	f := &PackageFetcher{CacheDir: t.TempDir()}
+	key, err := f.publicKey()
+	if err != nil {
+		t.Fatalf("publicKey: %v", err)
+	}
+	if got, want := key.Fingerprint(), "AB68740F45487FFA"; got != want {
+		t.Fatalf("fingerprint = %s, want %s", got, want)
+	}
+}

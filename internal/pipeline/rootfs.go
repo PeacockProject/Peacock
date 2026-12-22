@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"peacock/internal/builder"
+	"peacock/internal/catalog"
 	"peacock/internal/chroot"
 	"peacock/internal/config"
 	"peacock/internal/manifest"
@@ -495,13 +496,20 @@ func (r *Runner) assemblePeacockBase(b *builder.Builder, imageChrootRoot, baseRo
 	genmirrorRepo := envOrDefault("PEACOCK_GENMIRROR_REPO_NAME", defaultGenmirrorRepo)
 
 	pubkeyBlock := "echo 'WARN: genmirror public key not found; OOBE blueprint verification will fail' >&2\n"
+	pubKey := ""
 	if path := findGenmirrorPubKey(PortsRoot()); path != "" {
 		if data, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(data)) != "" {
-			pubkeyBlock = "cat > \"$ROOT/etc/feather/genmirror.pub\" <<'PEACOCK_GENMIRROR_PUB'\n" +
-				strings.TrimRight(string(data), "\n") + "\nPEACOCK_GENMIRROR_PUB\n"
+			pubKey = strings.TrimSpace(string(data))
 		} else if err != nil {
 			runner.Logf("Warning: reading genmirror public key %s: %v\n", path, err)
 		}
+	}
+	if pubKey == "" {
+		pubKey = strings.TrimSpace(catalog.EmbeddedPublicKeyText())
+	}
+	if pubKey != "" {
+		pubkeyBlock = "cat > \"$ROOT/etc/feather/genmirror.pub\" <<'PEACOCK_GENMIRROR_PUB'\n" +
+			pubKey + "\nPEACOCK_GENMIRROR_PUB\n"
 	}
 
 	// Ensure peacock-init is built so its .feather lands in the store (busybox
