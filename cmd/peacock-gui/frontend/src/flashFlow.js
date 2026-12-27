@@ -34,12 +34,9 @@ export function canOfferMinkernelFlash({ catalogMinkernel, minkernelMode, minker
   return !!(catalogMinkernel && !minkernelMode && !minkernelFlashed && !flashWorking);
 }
 
-/* Install PRP recovery is offered for legacy recipes from their supported
- * mode, and for MinKernel recipes only once MinKernel fastboot is running.
- * It is never offered while a flash owns the phone. */
 export function canOfferPrpFlash({ catalogMinkernel, minkernelMode, flashWorking }) {
   if (flashWorking) return false;
-  return catalogMinkernel ? !!minkernelMode : true;
+  return !!catalogMinkernel && !!minkernelMode;
 }
 
 /* Status lines from MinKernel fastboot OEM probes: whether the PRP recovery

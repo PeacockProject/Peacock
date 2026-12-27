@@ -48,7 +48,7 @@ test("canOfferPrpFlash waits for MinKernel fastboot on MinKernel recipes", () =>
   assert.equal(canOfferPrpFlash({ catalogMinkernel: true, minkernelMode: true, flashWorking: false }), true);
   assert.equal(canOfferPrpFlash({ catalogMinkernel: true, minkernelMode: false, flashWorking: false }), false);
   assert.equal(canOfferPrpFlash({ catalogMinkernel: true, minkernelMode: true, flashWorking: true }), false);
-  assert.equal(canOfferPrpFlash({ catalogMinkernel: false, minkernelMode: false, flashWorking: false }), true);
+  assert.equal(canOfferPrpFlash({ catalogMinkernel: false, minkernelMode: false, flashWorking: false }), false);
   assert.equal(canOfferPrpFlash({ catalogMinkernel: false, minkernelMode: false, flashWorking: true }), false);
 });
 

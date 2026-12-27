@@ -22,7 +22,7 @@ import (
 type FlashSet struct {
 	Device     string // device codename
 	PRPKernel  string // kernel port that yields a PRP kernel — built before Recovery
-	Bootloader string // minkernel-<dev> | lk2nd-<soc> | ""
+	Bootloader string // minkernel-<dev> | ""
 	Recovery   string // prp-<dev> | ""
 }
 
@@ -50,16 +50,6 @@ func portExists(root, name string) bool {
 	return err == nil
 }
 
-// deviceSoc returns the device's [device].soc value, or "" when the
-// manifest is absent or does not declare one.
-func deviceSoc(root, device string) string {
-	dev, err := manifest.LoadDevice(filepath.Join(root, "device", device, "device.toml"))
-	if err != nil {
-		return ""
-	}
-	return dev.Device.SoC
-}
-
 // ResolveFlashSet inspects peacock-ports for the device's bootloader,
 // recovery, and PRP-kernel ports. It is read-only and never clones; call
 // Ensure() first if the tree might be absent. found is false when the
@@ -79,19 +69,8 @@ func ResolveFlashSet(device string) (set FlashSet, found bool) {
 		set.PRPKernel = name
 	}
 
-	// Bootloader: MTK devices use a per-device minkernel port. Qualcomm
-	// lk2nd ports are SoC-wide (one image auto-detects every device on the
-	// SoC), so resolve lk2nd-<soc> from device.toml first. Keep the
-	// per-device lk2nd-<device> form as a fallback for one-off ports.
-	// Prefer minkernel when both somehow exist (MTK is the in-tree default).
-	soc := deviceSoc(root, device)
-	switch {
-	case portExists(root, "minkernel-"+device):
+	if portExists(root, "minkernel-"+device) {
 		set.Bootloader = "minkernel-" + device
-	case soc != "" && portExists(root, "lk2nd-"+soc):
-		set.Bootloader = "lk2nd-" + soc
-	case portExists(root, "lk2nd-"+device):
-		set.Bootloader = "lk2nd-" + device
 	}
 
 	// Recovery (PRP) image.

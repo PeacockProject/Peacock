@@ -50,6 +50,7 @@ type BuildEnvironment interface {
 }
 
 type buildPlan struct {
+	Checkout       bool
 	UseQemu        bool
 	Cross          bool
 	HostArch       string
@@ -189,7 +190,10 @@ func (b *Builder) buildPackageInEnv(pkg *manifest.Package, targetArch string, en
 	runner.Logf("Building package %s %s for %s in %s (%s)\n", pkg.Package.Name, pkg.FullVersionFor(targetArch), targetArch, buildDir, env.Kind())
 
 	tarball := ""
-	if plan.SourceURL != "" {
+	if b.CheckoutPackage == pkg.Package.Name && b.CheckoutPackage != "" && strings.HasPrefix(plan.SourceURL, "file://") {
+		plan.Checkout = true
+		tarball = strings.TrimPrefix(plan.SourceURL, "file://")
+	} else if plan.SourceURL != "" {
 		tarball, err = b.Download(plan.SourceURL, plan.SourceChecksum)
 		if err != nil {
 			return "", fmt.Errorf("failed to download source: %w", err)
@@ -223,7 +227,25 @@ func (b *Builder) buildPackageInEnv(pkg *manifest.Package, targetArch string, en
 			return "", err
 		}
 		buildDirInEnv := env.WorkRootInEnv() + "/" + plan.BuildName
-		argv := []string{"/bin/sh", "-c", fmt.Sprintf("cd %s && . ./peacock-env.sh && /bin/sh ./peacock-build.sh", buildDirInEnv)}
+		driver := "/bin/sh ./peacock-build.sh"
+		if b.IncrementalKernel && plan.UseNewModel && (plan.BuildType == "kernel" || strings.HasPrefix(pkg.Package.Name, "linux-") && (pkg.Build.KernelConfig != "" || pkg.Build.PRPKernelConfig != "")) {
+			driver, err = kernelDriver(buildDir, pkg, plan, b.CleanKernel)
+			if err != nil {
+				return "", err
+			}
+			runner.Logf("Persistent kernel sources: %s.kbuild\n", buildDir)
+		}
+		if b.PortPublicKey != "" && pkg.Package.Name == "prp-"+b.PortPublicKeyDevice {
+			lib, err := os.ReadFile(filepath.Join(buildDir, buildLibDirName, "default.sh"))
+			if err != nil || !strings.Contains(string(lib), "PEACOCK_PORT_BUILD") {
+				return "", fmt.Errorf("update peacock-ports to build a development recovery")
+			}
+			if err := copyFileLocal(b.PortPublicKey, filepath.Join(buildDir, ".port.pub")); err != nil {
+				return "", err
+			}
+			driver = "export PEACOCK_PORT_BUILD=1; " + driver
+		}
+		argv := []string{"/bin/sh", "-c", "cd " + shQuote(buildDirInEnv) + " || exit 1; . ./peacock-env.sh || exit 1; " + driver}
 		if err := env.Run(argv); err != nil {
 			return "", fmt.Errorf("build script failed: %w", err)
 		}

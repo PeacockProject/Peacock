@@ -160,7 +160,7 @@ func TestStartFlashPRPGuards(t *testing.T) {
 		{"no flash method", nil, "legacy-no-method", "", "has no flash_method"},
 		{"qemu", nil, "qemu-phone", "", "qemu targets cannot be flashed over USB"},
 		{"minkernel wrong method", nil, "xiaomi-daisy", "adb-dd", "installs PRP from MinKernel fastboot"},
-		{"legacy unsupported method", nil, "legacy-phone", "weird", "unsupported flash method"},
+		{"legacy port", nil, "legacy-phone", "fastboot", "requires a MinKernel port"},
 		{"prp state", func(a *App) {
 			a.deviceMu.Lock()
 			a.deviceState = devicewatch.DeviceState{State: devicewatch.StatePRP}

@@ -34,6 +34,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -53,6 +54,7 @@ type featherIndex struct {
 }
 
 type featherPackage struct {
+	localPath string
 	Name      string   `toml:"name"`
 	Version   string   `toml:"version"`
 	Arch      string   `toml:"arch"`
@@ -94,6 +96,7 @@ func validateArchiveRelPath(rel string) error {
 
 // PackageFetcher downloads/verifies package sets and uploads them to prpd.
 type PackageFetcher struct {
+	development atomic.Pointer[developmentSet]
 	// BaseURL is a fallback repo base (…/<channel>/<arch>) used when a
 	// packages.request has no repoUrl.
 	BaseURL string
@@ -167,6 +170,7 @@ func (f *PackageFetcher) ForwardRequest(ctx context.Context, transport Transport
 			progress(ev)
 		}
 	}
+	dev := f.development.Swap(nil)
 	repoURL := strings.TrimSpace(req.RepoURL)
 	if repoURL == "" {
 		repoURL = strings.TrimSpace(f.BaseURL)
@@ -193,6 +197,11 @@ func (f *PackageFetcher) ForwardRequest(ctx context.Context, transport Transport
 	if err != nil {
 		emit(ResourceEvent{Status: "error", Error: err.Error(), Message: err.Error()})
 		return PackagesResult{OK: false, Error: err.Error()}, err
+	}
+	if dev != nil {
+		if err := dev.overlay(repo, req); err != nil {
+			return PackagesResult{Error: err.Error()}, err
+		}
 	}
 	selected, err := resolveFeatherPackages(repo, req.Packages, arch)
 	if err != nil {
@@ -225,6 +234,11 @@ func (f *PackageFetcher) ForwardRequest(ctx context.Context, transport Transport
 			return PackagesResult{OK: false, Error: err.Error()}, err
 		}
 		base := path.Base(p.Archive)
+		if p.localPath != "" {
+			emit(ResourceEvent{Status: "verified", Name: base, Index: i + 1, Total: total, Message: "Using signed local build " + p.Name + " " + p.Version})
+			files = append(files, p.localPath)
+			continue
+		}
 		emit(ResourceEvent{
 			Status:  "downloading",
 			Name:    base,
@@ -548,7 +562,7 @@ func (f *PackageFetcher) uploadSet(ctx context.Context, transport Transport, req
 	for i, p := range selected {
 		base := path.Base(p.Archive)
 		if seen[base] {
-			continue
+			return "", fmt.Errorf("duplicate archive name %q", base)
 		}
 		seen[base] = true
 		order = append(order, base)

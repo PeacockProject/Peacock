@@ -47,7 +47,7 @@ func addPort(t *testing.T, root, name string) {
 		"[package]\nname = \""+name+"\"\n")
 }
 
-func TestResolveFlashSet_LK2NDBySoc(t *testing.T) {
+func TestResolveFlashSet_IgnoresLegacySoC(t *testing.T) {
 	root := flashSetTree(t)
 	addDevicePort(t, root, "legacy-qcom", "msm8960")
 	addPort(t, root, "lk2nd-msm8960")
@@ -57,15 +57,15 @@ func TestResolveFlashSet_LK2NDBySoc(t *testing.T) {
 	if !found {
 		t.Fatal("ResolveFlashSet() found=false, want true")
 	}
-	if set.Bootloader != "lk2nd-msm8960" {
-		t.Errorf("Bootloader = %q, want lk2nd-msm8960", set.Bootloader)
+	if set.Bootloader != "" {
+		t.Errorf("Bootloader = %q, want no bootloader", set.Bootloader)
 	}
 	if set.Recovery != "prp-legacy-qcom" {
 		t.Errorf("Recovery = %q, want prp-legacy-qcom", set.Recovery)
 	}
 }
 
-func TestResolveFlashSet_LK2NDPerDeviceFallback(t *testing.T) {
+func TestResolveFlashSet_IgnoresLegacyPort(t *testing.T) {
 	root := flashSetTree(t)
 	addDevicePort(t, root, "legacy-qcom", "")
 	addPort(t, root, "lk2nd-legacy-qcom")
@@ -74,8 +74,8 @@ func TestResolveFlashSet_LK2NDPerDeviceFallback(t *testing.T) {
 	if !found {
 		t.Fatal("ResolveFlashSet() found=false, want true")
 	}
-	if set.Bootloader != "lk2nd-legacy-qcom" {
-		t.Errorf("Bootloader = %q, want lk2nd-legacy-qcom", set.Bootloader)
+	if set.Bootloader != "" {
+		t.Errorf("Bootloader = %q, want no bootloader", set.Bootloader)
 	}
 }
 

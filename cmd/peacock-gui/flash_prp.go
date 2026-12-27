@@ -10,9 +10,7 @@ package main
 //     MinKernel fastboot, flashes the PRP recovery recipe partitions, and boots
 //     PRP with an explicit recovery reboot (no plain-reboot fallback).
 //
-// Legacy lk2nd split-boot, adb-dd and heimdall recipes keep using the
-// single-stage StartFlashPRP path. All state comes from the signed genmirror
-// catalog; no per-device recipes live here.
+// Recovery flashing requires MinKernel fastboot.
 
 import (
 	"context"
@@ -300,10 +298,7 @@ func (a *App) StartFlashMinkernel(port string) (string, error) {
 	return id, nil
 }
 
-// StartFlashPRP starts the PRP recovery stage for MinKernel devices (from
-// MinKernel fastboot) or the legacy single-stage PRP flash for lk2nd/adb-dd/
-// heimdall recipes. It returns a task id immediately; progress arrives via
-// flash:* events. Wails-bound.
+// StartFlashPRP runs the recovery stage from MinKernel fastboot.
 func (a *App) StartFlashPRP(port, method string) (string, error) {
 	port = strings.TrimSpace(port)
 	if port == "" {
@@ -333,17 +328,11 @@ func (a *App) StartFlashPRP(port, method string) (string, error) {
 		method = strings.ToLower(strings.TrimSpace(dev.FlashMethod))
 	}
 	isMinkernel := strings.EqualFold(strings.TrimSpace(dev.Bootloader.Kind), "minkernel")
-	if isMinkernel {
-		if method != "fastboot-bootimg" && method != "fastboot" {
-			return "", fmt.Errorf("device %s installs PRP from MinKernel fastboot, not %q", port, method)
-		}
-	} else {
-		switch {
-		case method == "fastboot-bootimg", method == "fastboot", method == "adb-dd",
-			strings.HasPrefix(method, "heimdall"):
-		default:
-			return "", fmt.Errorf("unsupported flash method %q", method)
-		}
+	if !isMinkernel {
+		return "", fmt.Errorf("device %s requires a MinKernel port", port)
+	}
+	if method != "fastboot-bootimg" && method != "fastboot" {
+		return "", fmt.Errorf("device %s installs PRP from MinKernel fastboot", port)
 	}
 	if st := a.GetDeviceState(); st.State == devicewatch.StatePRP {
 		return "", errors.New("the phone is already in PRP recovery; install PeacockOS from the PRP dashboard")
@@ -599,11 +588,12 @@ func (a *App) runFlashPRPStage(ctx context.Context, dev catalog.Device, method s
 	emitPhase := s.emitPhase
 	fail := s.fail
 	isMinkernel := strings.EqualFold(strings.TrimSpace(dev.Bootloader.Kind), "minkernel")
-	if isMinkernel {
-		a.setMinkernelPending(dev.Port)
-		defer a.setMinkernelPending("")
+	if !isMinkernel {
+		fail(errors.New("recovery requires MinKernel"))
+		return
 	}
-
+	a.setMinkernelPending(dev.Port)
+	defer a.setMinkernelPending("")
 	logf(fmt.Sprintf("[peacock-gui] PRP flash %s (%s) via %s", dev.Name, dev.Port, flashMethodLabel(method)))
 	if s.logPath != "" {
 		logf("[peacock-gui] log: " + s.logPath)
@@ -625,10 +615,7 @@ func (a *App) runFlashPRPStage(ctx context.Context, dev catalog.Device, method s
 		return
 	}
 
-	// 1. Legacy flows download/verify PRP before transport checks, matching
-	// the original single-stage order. MinKernel waits until its fastboot
-	// serial is confirmed so the keepalive can hold its menu open while the
-	// image is fetched.
+	// Hold the MinKernel menu open while fetching the recovery image.
 	var img *catalog.Image
 	var imagePath string
 	downloadPRP := func() bool {
@@ -652,211 +639,61 @@ func (a *App) runFlashPRPStage(ctx context.Context, dev catalog.Device, method s
 		logf(fmt.Sprintf("verified %s version=%s sha256=%s", filepath.Base(imagePath), img.Version, img.SHA256))
 		return true
 	}
-	if !isMinkernel {
-		if !downloadPRP() {
-			return
-		}
-	}
-
-	// 2. Determine transport + serial and check unlock state.
-	var serial string
 	state := a.GetDeviceState()
-	adbC := a.adbClientFor(root)
-
-	switch {
-	case method == "adb-dd":
-		if state.State == devicewatch.StateADB && state.Serial != "" {
-			serial = state.Serial
-		}
-		if serial == "" {
-			devs, derr := adbC.Devices(ctx)
-			if derr != nil {
-				fail(fmt.Errorf("adb devices: %w", derr))
-				return
-			}
-			for _, d := range devs {
-				if d.State == "device" {
-					serial = d.Serial
-					break
-				}
-			}
-		}
-		if serial == "" {
-			fail(errors.New("no authorized ADB device found; enable USB debugging and approve this computer"))
-			return
-		}
-		emitPhase("unlock-check", 40, "Checking bootloader lock state")
-		unlock := state.Unlock
-		if props, perr := adbC.Props(ctx, serial); perr == nil {
-			unlock = unlockFromProps(props)
-		}
-		if unlock == devicewatch.UnlockLocked {
-			s.unlockRequired(unlock,
-				firstNonEmptyStr(state.Manufacturer, dev.Manufacturer),
-				firstNonEmptyStr(state.Model, dev.Name),
-				firstNonEmptyStr(state.MatchedPort, state.Codename, dev.Port))
-			return
-		}
-		if unlock != devicewatch.UnlockUnlocked {
-			logf("warning: could not confirm unlock state over ADB; continuing")
-		}
-
-	case strings.HasPrefix(method, "heimdall"):
-		serial = "download-mode"
-		emitPhase("unlock-check", 40, "Confirming Download Mode")
-		detected, derr := pipeline.FlashDetect(ctx, root, "heimdall")
-		if derr != nil {
-			fail(fmt.Errorf("detect download mode: %w", derr))
-			return
-		}
-		if len(detected) == 0 {
-			fail(errors.New("no Samsung device in Download Mode detected; put the phone into Download Mode and retry"))
-			return
-		}
-		logf("heimdall device detected in Download Mode")
-
-	default: // fastboot-bootimg / fastboot
-		if isMinkernel {
-			var ok bool
-			serial, ok = waitFastbootMinkernel(ctx, root, 5*time.Second)
-			if !ok {
-				if a.minkernelAlreadyFlashed(dev.Port) {
-					fail(errors.New("phone is not in MinKernel fastboot; keep it connected so it can restart into MinKernel, then retry"))
-				} else {
-					fail(errors.New("phone is not in MinKernel fastboot; start Flash MinKernel for this phone in Peacock GUI so it can continue to PRP recovery"))
-				}
-				return
-			}
-			a.rememberMinkernelSerial(serial, dev.Port)
-			a.markMinkernelFlashed(dev.Port)
-			emitPhase("unlock-check", 40, "Checking bootloader lock state")
-			unlockOut, uerr := pipeline.FastbootGetVar(ctx, root, serial, "unlocked")
-			if uerr != nil {
-				logf("warning: fastboot getvar unlocked: " + uerr.Error())
-			}
-			unlock := devicewatch.ParseFastbootUnlocked(unlockOut)
-			if unlock == devicewatch.UnlockLocked {
-				s.unlockRequired(unlock,
-					firstNonEmptyStr(state.Manufacturer, dev.Manufacturer),
-					firstNonEmptyStr(state.Model, dev.Name),
-					firstNonEmptyStr(state.MatchedPort, state.Codename, dev.Port))
-				return
-			}
-			if unlock != devicewatch.UnlockUnlocked {
-				logf("warning: fastboot did not report unlocked=yes; continuing")
-			}
-			emitPhase("unlock-check", 44, "Confirming MinKernel fastboot")
-			out, perr := pipeline.FastbootGetVar(ctx, root, serial, "product")
-			if perr != nil {
-				fail(fmt.Errorf("fastboot getvar product: %w", perr))
-				return
-			}
-			product := minkernel.ParseFastbootProduct(out)
-			if !minkernel.IsProduct(product) && !minkernel.IsSerial(serial) {
-				if a.minkernelAlreadyFlashed(dev.Port) {
-					fail(fmt.Errorf("fastboot reports product %q, not MinKernel; keep the phone connected so it can restart into MinKernel, then retry", product))
-				} else {
-					fail(fmt.Errorf("fastboot reports product %q, not MinKernel; start Flash MinKernel for this phone in Peacock GUI so it can continue to PRP recovery", product))
-				}
-				return
-			}
-			logf("MinKernel fastboot confirmed")
-			// Keep sending fastboot commands while the image downloads so
-			// MinKernel sees activity and suspends its auto-boot countdown.
-			stopPause := startFastbootPause(ctx, root, serial)
-			downloaded := downloadPRP()
-			stopPause()
-			if !downloaded {
-				return
-			}
+	var serial string
+	var ok bool
+	serial, ok = waitFastbootMinkernel(ctx, root, 5*time.Second)
+	if !ok {
+		if a.minkernelAlreadyFlashed(dev.Port) {
+			fail(errors.New("phone is not in MinKernel fastboot; keep it connected so it can restart into MinKernel, then retry"))
 		} else {
-			if state.State == devicewatch.StateADB {
-				if state.Unlock == devicewatch.UnlockLocked {
-					s.unlockRequired(state.Unlock,
-						firstNonEmptyStr(state.Manufacturer, dev.Manufacturer),
-						firstNonEmptyStr(state.Model, dev.Name),
-						firstNonEmptyStr(state.MatchedPort, state.Codename, dev.Port))
-					return
-				}
-				emitPhase("unlock-check", 40, "Rebooting into bootloader")
-				if adbC != nil && state.Serial != "" {
-					if rerr := adbC.Reboot(ctx, state.Serial, "bootloader"); rerr != nil {
-						logf("warning: adb reboot bootloader: " + rerr.Error())
-					}
-				}
-				if fbs, ok := waitFastbootSerial(ctx, root, 30*time.Second); ok {
-					serial = fbs
-				} else {
-					fail(errors.New("device did not appear in fastboot mode after rebooting"))
-					return
-				}
-			} else if state.State == devicewatch.StateFastboot && state.Fastboot != nil && state.Fastboot.Serial != "" {
-				serial = state.Fastboot.Serial
-			}
-			if serial == "" {
-				if fbs, ok := waitFastbootSerial(ctx, root, 5*time.Second); ok {
-					serial = fbs
-				}
-			}
-			if serial == "" {
-				fail(errors.New("no fastboot device found; connect the phone in fastboot mode"))
-				return
-			}
-			emitPhase("unlock-check", 40, "Checking bootloader lock state")
-			unlockOut, uerr := pipeline.FastbootGetVar(ctx, root, serial, "unlocked")
-			if uerr != nil {
-				logf("warning: fastboot getvar unlocked: " + uerr.Error())
-			}
-			unlock := devicewatch.ParseFastbootUnlocked(unlockOut)
-			if unlock == devicewatch.UnlockLocked {
-				s.unlockRequired(unlock,
-					firstNonEmptyStr(state.Manufacturer, dev.Manufacturer),
-					firstNonEmptyStr(state.Model, dev.Name),
-					firstNonEmptyStr(state.MatchedPort, state.Codename, dev.Port))
-				return
-			}
-			if unlock != devicewatch.UnlockUnlocked {
-				logf("warning: fastboot did not report unlocked=yes; continuing")
-			}
+			fail(errors.New("phone is not in MinKernel fastboot; start Flash MinKernel for this phone in Peacock GUI so it can continue to PRP recovery"))
 		}
+		return
 	}
-
-	// 3. Optional bootloader image for legacy lk2nd split-boot recipes.
-	var bootloaderPath string
-	if !isMinkernel && strings.HasPrefix(method, "fastboot") && dev.Flash.LK2NDSplitBoot {
-		emitPhase("bootloader", 58, "Downloading bootloader image")
-		blPath, berr := a.ensureBootloaderImage(ctx, dev, logf, func(done, total int64) {
-			pct := 58
-			if total > 0 {
-				pct = 58 + int(done*7/total)
-			}
-			emitPhase("bootloader", pct, "Downloading bootloader image")
-		})
-		if berr != nil {
-			fail(fmt.Errorf("bootloader image: %w", berr))
-			return
+	a.rememberMinkernelSerial(serial, dev.Port)
+	a.markMinkernelFlashed(dev.Port)
+	emitPhase("unlock-check", 40, "Checking bootloader lock state")
+	unlockOut, uerr := pipeline.FastbootGetVar(ctx, root, serial, "unlocked")
+	if uerr != nil {
+		logf("warning: fastboot getvar unlocked: " + uerr.Error())
+	}
+	unlock := devicewatch.ParseFastbootUnlocked(unlockOut)
+	if unlock == devicewatch.UnlockLocked {
+		s.unlockRequired(unlock,
+			firstNonEmptyStr(state.Manufacturer, dev.Manufacturer),
+			firstNonEmptyStr(state.Model, dev.Name),
+			firstNonEmptyStr(state.MatchedPort, state.Codename, dev.Port))
+		return
+	}
+	if unlock != devicewatch.UnlockUnlocked {
+		logf("warning: fastboot did not report unlocked=yes; continuing")
+	}
+	emitPhase("unlock-check", 44, "Confirming MinKernel fastboot")
+	out, perr := pipeline.FastbootGetVar(ctx, root, serial, "product")
+	if perr != nil {
+		fail(fmt.Errorf("fastboot getvar product: %w", perr))
+		return
+	}
+	product := minkernel.ParseFastbootProduct(out)
+	if !minkernel.IsProduct(product) && !minkernel.IsSerial(serial) {
+		if a.minkernelAlreadyFlashed(dev.Port) {
+			fail(fmt.Errorf("fastboot reports product %q, not MinKernel; keep the phone connected so it can restart into MinKernel, then retry", product))
+		} else {
+			fail(fmt.Errorf("fastboot reports product %q, not MinKernel; start Flash MinKernel for this phone in Peacock GUI so it can continue to PRP recovery", product))
 		}
-		bootloaderPath = blPath
+		return
 	}
-
-	// 4. Run the recipe.
-	reboot := "recovery"
-	if strings.HasPrefix(method, "heimdall") {
-		reboot = ""
+	logf("MinKernel fastboot confirmed")
+	// Keep sending fastboot commands while the image downloads so
+	// MinKernel sees activity and suspends its auto-boot countdown.
+	stopPause := startFastbootPause(ctx, root, serial)
+	downloaded := downloadPRP()
+	stopPause()
+	if !downloaded {
+		return
 	}
-	stage := pipeline.StageDefault
-	if isMinkernel {
-		stage = pipeline.StageMinkernelPRP
-	}
-	plan := pipeline.FlashPlan{
-		Method:          method,
-		Recipe:          dev.Flash,
-		Stage:           stage,
-		Image:           imagePath,
-		BootloaderImage: bootloaderPath,
-		Reboot:          reboot,
-	}
-	logf(fmt.Sprintf("flashing %s via %s (serial=%s)", filepath.Base(imagePath), flashMethodLabel(method), serial))
+	plan := pipeline.FlashPlan{Method: method, Recipe: dev.Flash, Stage: pipeline.StageMinkernelPRP, Image: imagePath, Reboot: "recovery"}
 	err = pipeline.FlashPRP(ctx, root, serial, plan, func(phase string, percent int, message string) {
 		if phase == "done" {
 			// flash:done is emitted after we record the result below.
@@ -870,53 +707,8 @@ func (a *App) runFlashPRPStage(ctx context.Context, dev catalog.Device, method s
 	}
 
 	emitPhase("done", 100, "PRP recovery flashed")
-	if isMinkernel {
-		logf("PRP recovery flashed from MinKernel; phone is rebooting into PRP recovery")
-	} else {
-		logf("PRP recovery flashed successfully; waiting for the device to boot PRP")
-	}
+	logf("PRP recovery flashed from MinKernel; phone is rebooting into PRP recovery")
 	s.emitDone(method, imagePath, img.Version, img.SHA256)
-}
-
-// ensureBootloaderImage downloads the signed bootloader (mk) image for dev,
-// falling back to a local peacock-ports build for lk2nd ports without a
-// published image.
-func (a *App) ensureBootloaderImage(ctx context.Context, dev catalog.Device, logf func(string), progress func(done, total int64)) (string, error) {
-	client, errMsg := a.catalogClientOrErr()
-	if client == nil {
-		return "", errors.New(errMsg)
-	}
-	kind, name := bootloaderImageTarget(dev)
-	if kind != "" && name != "" {
-		_, path, err := client.EnsureDeviceImage(ctx, kind, name, dev.Arch, progress)
-		if err == nil {
-			return path, nil
-		}
-		if dev.Bootloader.Kind != "lk2nd" {
-			return "", err
-		}
-		if logf != nil {
-			logf("catalog bootloader image unavailable: " + err.Error())
-		}
-	}
-	if dev.Bootloader.Package == "" {
-		return "", errors.New("device has no bootloader image in the catalog")
-	}
-	if logf != nil {
-		logf("building bootloader " + dev.Bootloader.Package + " locally from peacock-ports")
-	}
-	arts, err := pipeline.BuildFlashSet(dev.Port, defaultWorkDir(), "auto", "", func(phase string, pct int) {
-		if logf != nil {
-			logf(fmt.Sprintf("bootloader build: %s (%d%%)", phase, pct))
-		}
-	})
-	if err != nil {
-		return "", fmt.Errorf("local bootloader build: %w", err)
-	}
-	if arts.Bootloader == "" {
-		return "", errors.New("local bootloader build produced no image")
-	}
-	return arts.Bootloader, nil
 }
 
 func bootloaderImageTarget(dev catalog.Device) (string, string) {

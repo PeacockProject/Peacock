@@ -313,6 +313,9 @@ func fastbootReboot(ctx context.Context, r toolRunner, serial, target string, lo
 
 // FlashPRP mounts USB into the flash chroot and executes the plan.
 func FlashPRP(ctx context.Context, root, serial string, plan FlashPlan, progress FlashProgress, logf func(string)) error {
+	if plan.Stage != StageMinkernelBoot && plan.Stage != StageMinkernelPRP {
+		return errors.New("flash: select a MinKernel boot or recovery stage")
+	}
 	if plan.Stage == StageMinkernelBoot {
 		if plan.BootloaderImage == "" {
 			return errors.New("flash: no MinKernel bootloader image specified")

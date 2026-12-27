@@ -420,6 +420,23 @@ func (a *App) PRPStartInstall(cfgJSON string) (string, error) {
 	if err := json.Unmarshal([]byte(trimmed), &cfg); err != nil || cfg == nil {
 		return "", errors.New("install config is not valid JSON")
 	}
+	snap := client.Snapshot()
+	if snap.Device.PortKey != "" {
+		var approved string
+		if json.Unmarshal(cfg["localPort"], &approved) != nil || approved != snap.Device.Codename {
+			return "", errors.New("confirm signed development packages for this recovery")
+		}
+		work := os.Getenv("PEACOCK_PORT_WORKDIR")
+		if work == "" {
+			work = defaultWorkDir()
+		}
+		if err := client.EnablePort(work, snap.Device); err != nil {
+			return "", err
+		}
+	} else if _, ok := cfg["localPort"]; ok {
+		return "", errors.New("reconnect to the development recovery")
+	}
+	delete(cfg, "localPort")
 	if proxy := client.ProxyURL(); proxy != "" && !hasInstallProxy(cfg) {
 		if raw, err := json.Marshal(proxy); err == nil {
 			cfg["proxy"] = raw

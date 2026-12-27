@@ -16,7 +16,12 @@ import (
 
 // Builder handles package building and caching
 type Builder struct {
-	CacheDir string
+	CheckoutPackage     string
+	CacheDir            string
+	IncrementalKernel   bool
+	CleanKernel         bool
+	PortPublicKey       string
+	PortPublicKeyDevice string
 }
 
 // NewBuilder creates a new Builder instance

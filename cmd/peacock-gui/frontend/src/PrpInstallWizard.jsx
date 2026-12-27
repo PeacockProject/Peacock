@@ -117,6 +117,9 @@ export default function PrpInstallWizard({
   const [netBusy, setNetBusy] = React.useState(false);
   const [netErr, setNetErr] = React.useState("");
   const [netMsg, setNetMsg] = React.useState("");
+  const port = state?.device?.portKey ? state.device.codename : "";
+  const [localPort, setLocalPort] = React.useState("");
+  React.useEffect(() => { setLocalPort(""); }, [connected, port, visible, step]);
   const [starting, setStarting] = React.useState(false);
   const [startErr, setStartErr] = React.useState("");
   const [cancelling, setCancelling] = React.useState(false);
@@ -278,7 +281,7 @@ export default function PrpInstallWizard({
   }
 
   async function startInstall() {
-    if (starting || !flavor || !disk || !connected || targetsLoading || targetsErr) return;
+    if ((port && localPort !== port) || starting || !flavor || !disk || !connected || targetsLoading || targetsErr) return;
     setStarting(true);
     setStartErr("");
     setCancelErr("");
@@ -295,7 +298,7 @@ export default function PrpInstallWizard({
         return;
       }
       const flavors = catalogList.map((f) => f && f.id).filter(Boolean);
-      await PRPStartInstall({ flavor, disk, flavors });
+      await PRPStartInstall({ flavor, disk, flavors, localPort: localPort || undefined });
       setStep(3);
       if (onRefreshState) onRefreshState();
     } catch (e) {
@@ -595,6 +598,14 @@ export default function PrpInstallWizard({
             <dd>{netState.facts}</dd>
           </div>
         </dl>
+        {port && (
+          <label className="prose prose-sm">
+            <input type="checkbox" disabled={starting} checked={localPort === port}
+              onChange={(e) => setLocalPort(e.target.checked ? port : "")} />
+            {" "}Use this computer’s signed development packages for {port}.
+            Other dependencies come from genmirror.
+          </label>
+        )}
         {startErr && (
           <div className="alert is-error" role="alert">
             <p className="alert-title">Couldn&apos;t start the install.</p>
@@ -609,7 +620,7 @@ export default function PrpInstallWizard({
         <div className="spacer" />
         <InstallWarning />
         <p className="erase-warning">Erasing {targetLabel} deletes all its data. This cannot be undone.</p>
-        <Btn variant="warn" disabled={starting || targetsLoading || !!targetsErr || !connected || !flavor || !disk}
+        <Btn variant="warn" disabled={(!!port && localPort !== port) || starting || targetsLoading || !!targetsErr || !connected || !flavor || !disk}
           onClick={startInstall}>
           {starting ? "Starting…" : targetsLoading ? "Checking disk…" : "Erase disk and install"}
         </Btn>

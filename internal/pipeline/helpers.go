@@ -468,6 +468,12 @@ func boolPtr(v bool) *bool {
 // they hold no <name>/package.toml. Used to decide whether a dependency is
 // locally built or fetched from a remote repo.
 func LocalPackageManifestPath(name string) (string, bool) {
+	if id, ok := strings.CutPrefix(name, "device-"); ok && id != "" && filepath.Base(id) == id {
+		path := filepath.Join(portsRoot, "device", id, "package.toml")
+		if pkg, err := manifest.LoadPackage(path); err == nil && pkg.Package.Name == name {
+			return path, true
+		}
+	}
 	matches, err := filepath.Glob(filepath.Join(portsRoot, "*", name, "package.toml"))
 	if err != nil || len(matches) == 0 {
 		return "", false

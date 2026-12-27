@@ -60,6 +60,9 @@ func BuildFlashSet(device, workDir, useQemuFlag, crossCompileFlag string, progre
 	if !ok {
 		return FlashSetArtifacts{}, fmt.Errorf("flashset: cannot resolve ports for %q", device)
 	}
+	if set.Recovery != "" && set.Bootloader == "" {
+		return FlashSetArtifacts{}, fmt.Errorf("missing minkernel-%s port for recovery", device)
+	}
 	if set.Empty() {
 		runner.Logf("No bootloader/recovery ports for %s — nothing to build beyond the system image.\n", device)
 		emit("Flashables ready", 100)
@@ -92,10 +95,10 @@ func BuildFlashSet(device, workDir, useQemuFlag, crossCompileFlag string, progre
 		}
 	}
 
-	// 2. Bootloader (minkernel / lk2nd).
+	// 2. MinKernel.
 	if set.Bootloader != "" {
 		emit("Building bootloader", 40)
-		// Bootloaders are bare-metal firmware (lk2nd, lk, minkernel): always
+		// MinKernel is bare-metal firmware, always
 		// cross-compiled from the host, never qemu — there's no libc to run a
 		// native compiler against, and the bare-metal toolchain (arm-none-eabi)
 		// only exists in the host-arch repos. Force cross regardless of the

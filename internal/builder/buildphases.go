@@ -131,6 +131,10 @@ func newModelScript(pkg *manifest.Package, buildType string, hasBuildSh bool) st
 	if hasBuildSh {
 		b.WriteString("[ -f ./build.sh ] && . ./build.sh\n")
 	}
-	b.WriteString("run_phases\n")
+	b.WriteString(`if [ "${PEACOCK_PREPARED:-0}" = 1 ]; then
+  prepare() { :; }
+fi
+run_phases
+`)
 	return b.String()
 }

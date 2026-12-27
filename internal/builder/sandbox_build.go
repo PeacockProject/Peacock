@@ -139,6 +139,21 @@ func newSandboxBuildEnv(b *Builder, sb SandboxOptions, plan *buildPlan) (*sandbo
 		return nil, err
 	}
 
+	// Older developer rootfs snapshots pinned genmirror's retired /peacock
+	// endpoint. Keep the rootfs digest and its signing key intact by binding
+	// the corrected config only into the temporary port sandbox.
+	if b.PortPublicKey != "" {
+		bind, err := portMirrorConfig(rootfsTree, stateDir, plan.ChrootArch)
+		if err != nil {
+			_ = os.RemoveAll(stateDir)
+			return nil, err
+		}
+		if bind != nil {
+			extraBinds = append(extraBinds, *bind)
+			runner.Logln("Using genmirror /edge for the legacy /peacock sandbox repository")
+		}
+	}
+
 	// Bind only the build root, never the whole work dir: the rootfs
 	// artifact, package store, and per-build overlay state live under
 	// WorkDir and must stay unwritable from inside the sandbox.
@@ -611,4 +626,39 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func portMirrorConfig(root, state, arch string) (*sandbox.Bind, error) {
+	const target = "/etc/feather/feather.conf"
+	data, err := os.ReadFile(filepath.Join(root, target))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	const host = "https://genmirror.peacockos.org/"
+	oldURL := host + "peacock/" + arch
+	newURL := host + "edge/" + arch
+	lines := strings.Split(string(data), "\n")
+	changed := false
+	for i, line := range lines {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(k) != "url" {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if v == `"`+oldURL+`"` || v == "'"+oldURL+"'" {
+			lines[i] = strings.Replace(line, oldURL, newURL, 1)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil, nil
+	}
+	path := filepath.Join(state, "port-feather.conf")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0644); err != nil {
+		return nil, err
+	}
+	return &sandbox.Bind{Source: path, Target: target, ReadOnly: true}, nil
 }

@@ -6,6 +6,7 @@ import "encoding/json"
 
 // DeviceInfo is snapshot_device_json: PRP's own identity.
 type DeviceInfo struct {
+	PortKey    string `json:"portKey,omitempty"`
 	Codename   string `json:"codename"`
 	Port       string `json:"port"`
 	Name       string `json:"name"`

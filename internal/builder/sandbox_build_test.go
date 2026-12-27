@@ -233,3 +233,35 @@ func TestFullVersionForPerArchPkgrel(t *testing.T) {
 		t.Fatalf("FullVersionFor(aarch64) = %q", got)
 	}
 }
+
+func TestPortMirrorConfig(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	path := filepath.Join(root, "etc/feather/feather.conf")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	original := `[[repos]]
+url = "https://genmirror.peacockos.org/peacock/x86_64"
+pubkey = "/etc/feather/keys/peacock.pub"
+[[repos]]
+url = "https://example.org/peacock/x86_64"
+`
+	if err := os.WriteFile(path, []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bind, err := portMirrorConfig(root, state, "x86_64")
+	if err != nil || bind == nil || !bind.ReadOnly || bind.Target != "/etc/feather/feather.conf" {
+		t.Fatalf("bind %v: %v", bind, err)
+	}
+	data, err := os.ReadFile(bind.Source)
+	if err != nil || string(data) != strings.Replace(original, "/peacock/x86_64", "/edge/x86_64", 1) {
+		t.Fatalf("overlay %s: %v", data, err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil || string(data) != original {
+		t.Fatal("modified original config")
+	}
+	if b, err := portMirrorConfig(root, state, "aarch64"); err != nil || b != nil {
+		t.Fatal("unexpected override")
+	}
+}
