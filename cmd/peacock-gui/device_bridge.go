@@ -62,7 +62,7 @@ func (a *App) initDeviceServices() {
 	}
 	w.Fastboot = &devicewatch.PipelineFastbootProbe{Root: a.fastbootRootForProbe, HostPath: hostFastboot}
 	w.PRP = devicewatch.NewNetProbe()
-	w.MTP = devicewatch.NewSysfsMTPProbe()
+	w.MTP = devicewatch.NewMTPProbe()
 	w.Catalog = a.currentCatalog
 	w.PRPDetails = a.prpDetailsForWatcher
 	w.MinkernelHint = a.minkernelHintForWatcher

@@ -6,9 +6,9 @@ package devicewatch
 // (02:1a:11:00:00:02), serves DHCP on 172.16.42.0/24, and runs dropbear on
 // 172.16.42.1:22. Detection:
 //
-//  1. find the RNDIS interface by MAC in /sys/class/net;
+//  1. find the RNDIS interface by MAC;
 //  2. make sure the host has an address on 172.16.42.0/24 (try DHCP first
-//     elsewhere, here assign the static fallback 172.16.42.20/24);
+//     on Windows, on Linux assign the static fallback 172.16.42.20/24);
 //  3. dial 172.16.42.1:22 and read the SSH banner.
 //
 // Full prpd authentication/handshake happens in internal/prp; this probe only
@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ type ProbeRunFunc func(ctx context.Context, argv ...string) ([]byte, error)
 // NetProbe distinguishes the recovery SSH banner from the first-boot OOBE service.
 type NetProbe struct {
 	SysNetRoot    string
+	interfaces    func() ([]net.Interface, error)
 	Addr          string
 	Interface     string // override; empty discovers by MAC
 	EnsureAddress bool
@@ -51,13 +53,18 @@ type NetProbe struct {
 
 // NewNetProbe returns a probe with production defaults.
 func NewNetProbe() *NetProbe {
-	return &NetProbe{
+	p := &NetProbe{
 		SysNetRoot:    "/sys/class/net",
 		Addr:          DefaultPRPAddr,
 		EnsureAddress: true,
 		Run:           defaultProbeRun,
 		Dial:          defaultProbeDial,
 	}
+	if runtime.GOOS == "windows" {
+		p.interfaces = net.Interfaces
+		p.EnsureAddress = false // The gadget supplies DHCP. ip and sudo are Linux-only.
+	}
+	return p
 }
 
 func defaultProbeRun(ctx context.Context, argv ...string) ([]byte, error) {
@@ -97,7 +104,18 @@ func (p *NetProbe) Probe(ctx context.Context) (*PRPInfo, error) {
 		sysRoot = "/sys/class/net"
 	}
 	iface := p.Interface
-	if iface == "" {
+	if iface == "" && p.interfaces != nil {
+		adapters, err := p.interfaces()
+		if err != nil {
+			return nil, fmt.Errorf("listing network adapters: %w", err)
+		}
+		for _, adapter := range adapters {
+			if adapter.Flags&net.FlagUp != 0 && adapter.HardwareAddr.String() == RNDISGadgetMAC {
+				iface = adapter.Name
+				break
+			}
+		}
+	} else if iface == "" {
 		iface = findRNDISInterface(sysRoot)
 	}
 	if iface == "" && !p.AlwaysDial {

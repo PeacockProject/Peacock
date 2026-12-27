@@ -11,6 +11,7 @@ import (
 
 	"peacock/internal/adb"
 	"peacock/internal/pipeline"
+	"peacock/internal/procgroup"
 )
 
 // ADBClientProbe adapts a lazily-resolved *adb.Client to ADBProbe. Get may
@@ -64,10 +65,16 @@ type probeError string
 
 func (e probeError) Error() string { return string(e) }
 
+func (p *PipelineFastbootProbe) runHost(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, p.HostPath, args...)
+	procgroup.Configure(cmd)
+	return cmd.CombinedOutput()
+}
+
 func (p *PipelineFastbootProbe) Devices(ctx context.Context) ([]string, error) {
 	if p.HostPath != "" {
 		p.hostSerial.Store(nil)
-		out, err := exec.CommandContext(ctx, p.HostPath, "devices").CombinedOutput()
+		out, err := p.runHost(ctx, "devices")
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -101,7 +108,7 @@ func (p *PipelineFastbootProbe) hostQuery(ctx context.Context, serial, verb, arg
 	if selected == nil || *selected != serial {
 		return "", false
 	}
-	out, err := exec.CommandContext(ctx, p.HostPath, "-s", serial, verb, arg).CombinedOutput()
+	out, err := p.runHost(ctx, "-s", serial, verb, arg)
 	if ctx.Err() != nil {
 		return "", true
 	}

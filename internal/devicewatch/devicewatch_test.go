@@ -793,6 +793,8 @@ func TestNetProbe(t *testing.T) {
 
 	var argvLog [][]string
 	probe := NewNetProbe()
+	probe.interfaces = nil
+	probe.EnsureAddress = true
 	probe.SysNetRoot = sysNet
 	probe.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr != DefaultPRPAddr {
@@ -835,6 +837,7 @@ func TestNetProbe(t *testing.T) {
 
 func TestNetProbeSkipsWithoutRNDIS(t *testing.T) {
 	probe := NewNetProbe()
+	probe.interfaces = nil
 	probe.SysNetRoot = t.TempDir()
 	dialed := false
 	probe.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -1147,5 +1150,66 @@ func TestPausedFastbootDoesNotReportDaisyAsMTP(t *testing.T) {
 	w.SkipFastboot = func() bool { return true }
 	if st := w.ProbeOnce(context.Background()); st.State != StateNone {
 		t.Fatalf("paused fastboot misclassified: %+v", st)
+	}
+}
+
+func TestNativeRNDISDiscovery(t *testing.T) {
+	mac, err := net.ParseMAC(RNDISGadgetMAC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		flags net.Flags
+		ssh   bool
+		want  string
+	}{
+		{"disconnected", 0, false, StateNone},
+		{"recovery", net.FlagUp, true, StatePRP},
+		{"first boot", net.FlagUp, false, StateOOBE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewNetProbe()
+			p.EnsureAddress = false
+			p.interfaces = func() ([]net.Interface, error) {
+				return []net.Interface{
+					{Name: "Wi-Fi", Flags: net.FlagUp},
+					{Name: "Ethernet 2", Flags: tc.flags, HardwareAddr: mac},
+				}, nil
+			}
+			p.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if tc.flags == 0 {
+					t.Error("dialed with disconnected adapter")
+				}
+				banner := "Peacock-OOBE/1\n"
+				if addr == DefaultPRPAddr {
+					if !tc.ssh {
+						return nil, errors.New("connection refused")
+					}
+					banner = "SSH-2.0-dropbear\r\n"
+				}
+				a, b := net.Pipe()
+				go func() { defer b.Close(); b.Write([]byte(banner)) }()
+				return a, nil
+			}
+			w := NewWatcher()
+			w.PRP = p
+			if got := w.ProbeOnce(context.Background()); got.State != tc.want {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
+func TestPortableUSBInfo(t *testing.T) {
+	const id = `USB\VID_18D1&PID_4EE2&MI_00\7&123&0&0000`
+	for _, compat := range []string{`USB\MS_COMP_MTP`, `USB\Class_06&SubClass_01&Prot_01`} {
+		got := portableUSBInfo(id, []string{compat})
+		if got == nil || got.VID != "18d1" || got.PID != "4ee2" || got.Serial != "" || !got.MTPInterface {
+			t.Fatalf("got %+v", got)
+		}
+	}
+	if portableUSBInfo(id, []string{`USB\Class_FF&SubClass_42&Prot_03`}) != nil {
+		t.Fatal("fastboot mistaken for MTP")
 	}
 }
