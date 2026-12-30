@@ -8,6 +8,10 @@ checklist) and `~/.claude/plans/linked-honking-treehouse.md` (meta-distro plan).
 These are the items we agreed to tackle and are landing as commits alongside this
 file; leaving them here so it's clear what's underway vs. what's still untouched.
 
+- [ ] Validate the new boot splash on phone hardware across switch_root,
+      OOBE, the graphical handoff and failed-boot PRP entry. Check scanout
+      on MSM panels and refresh the peacock-mkinitfs source pin once its
+      template changes land. See ../peacock-ports/docs/boot-splash.md.
 - [x] `peacock doctor` subcommand: human + `--json` output, filters by
       `--flavor`, `--device`, `--use-host-chroot`. Probe table lives in
       `internal/host/probe.go`; doctor renders results. Exits non-zero on
