@@ -1,4 +1,5 @@
 import React from "react";
+import Peacock from "./Peacock.jsx";
 import { DotLottie } from "@lottiefiles/dotlottie-web";
 import wasm from "@lottiefiles/dotlottie-web/dotlottie-player.wasm?url";
 import film from "./peacock-install.lottie?url";
@@ -7,6 +8,14 @@ import { FULL, HEAD, PK } from "../shared.jsx";
 DotLottie.setWasmUrl(wasm);
 
 export default function StageArt({ stage }) {
+  const applying = stage === "oobe_desktop";
+  const finished = stage === "oobe_ready" || stage === "success";
+  const [present, setPresent] = React.useState(applying);
+  const onExit = React.useCallback(() => setPresent(false), []);
+  React.useEffect(() => {
+    if (!finished) setPresent(applying);
+  }, [applying, finished]);
+
   if (stage === "minkernel") {
     return (
       <div className="stage-art" data-scene={stage} aria-hidden="true">
@@ -14,7 +23,12 @@ export default function StageArt({ stage }) {
       </div>
     );
   }
-  return <AnimatedStage stage={stage} />;
+  return (
+    <>
+      <AnimatedStage stage={stage} />
+      {(applying || (present && finished)) && <Peacock leaving={finished} onExit={onExit} />}
+    </>
+  );
 }
 
 function AnimatedStage({ stage }) {

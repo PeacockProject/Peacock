@@ -120,7 +120,7 @@ export default function OobeSetup({ onStage }) {
       return;
     }
     if (!page?.action) return;
-    const values = page.fields.flatMap((field, i) => {
+    const values = (page.fields ?? []).flatMap((field, i) => {
       if (field.type === "info") return [];
       if (field.type === "toggle") return [String(data.has(String(i)))];
       return [data.get(String(i))];
@@ -161,7 +161,7 @@ export default function OobeSetup({ onStage }) {
             <input className="inp mono" name="code" required autoComplete="off" spellCheck={false}
               placeholder="000000" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} disabled={!prefix} />
           </label>
-        ) : page?.fields.map((field, i) => <Question key={i} field={field} index={i} />)}
+        ) : page?.fields?.map((field, i) => <Question key={i} field={field} index={i} />)}
         {paired && !page?.action && !(page?.progress >= 0) && <WaitingIndicator label="Waiting for the phone" />}
         {(error || page?.error) && <div role="alert" className="field-error">{error || page.error}</div>}
         <div className="actions">

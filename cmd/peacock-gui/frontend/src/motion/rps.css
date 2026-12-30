@@ -1,0 +1,90 @@
+/* Leave room above the status bar without moving the setup panel when a game opens. */
+.device-hub .stage:has(.waddle-stage, [data-scene="oobe_ready"]) {
+  --play-height: clamp(228px, 27svh, 280px);
+  position: relative;
+  padding-block: clamp(12px, 100svh - 620px, var(--play-height)) var(--play-height);
+}
+@media (max-width: 759px) {
+  .device-hub .stage:has(.waddle-stage, [data-scene="oobe_ready"]) { padding-top: 12px; }
+}
+.waddle-stage {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: min(100%, max(60vw, 650px), 760px);
+  height: var(--play-height);
+  display: grid;
+  grid-template-columns: 54% 46%;
+  align-items: center;
+  pointer-events: none;
+}
+.waddle-track {
+  position: relative;
+  grid-area: 1 / 2;
+  height: min(100%, 38vw);
+  width: 100%;
+}
+.waddle-track canvas, .waddle-track img { position: absolute; top: 0; }
+.waddle-track img { width: 100%; height: 100%; object-fit: contain; }
+.waddle-stage .rps {
+  grid-area: 1 / 1;
+  justify-self: end;
+  width: min(100%, 320px);
+  pointer-events: auto;
+}
+.rps {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  text-align: center;
+  gap: 8px;
+  min-height: 84px;
+  font: 15px/1.3 var(--sans);
+  color: var(--ink2);
+}
+.rps strong { font: 600 19px/1.3 var(--serif); color: var(--ink); }
+.rps-moves { display: flex; justify-content: center; flex-wrap: wrap; gap: 5px; }
+.rps button {
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font: inherit;
+  min-height: 44px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.rps-moves button:last-child { background: transparent; border-color: transparent; color: var(--soft); }
+.rps button:enabled:is(:hover, :focus-visible) { border-color: var(--accent); color: var(--accent); }
+
+.tic-tac-toe {
+  --cell: clamp(44px, 5.8svh, 56px);
+  grid-template-rows: auto auto 44px;
+  align-items: center;
+}
+.ttt-grid {
+  display: grid;
+  grid-template-columns: repeat(3, var(--cell));
+  gap: 2px;
+  background: var(--line2);
+}
+.ttt-grid button {
+  height: var(--cell);
+  padding: 0;
+  background: var(--bg);
+  border: 0;
+  border-radius: 0;
+  font: 500 28px/1 var(--sans);
+}
+.ttt-grid button:disabled { cursor: default; opacity: 1; }
+.ttt-grid button[data-mark="O"] { color: var(--accent); }
+.ttt-grid button:enabled:is(:hover, :focus-visible) { background: var(--bg2); }
+.ttt-grid button.winning { background: var(--accent); color: var(--accent-ink); }
+
+@media (max-width: 600px) {
+  .waddle-stage { grid-template-columns: 56% 44%; }
+  .waddle-stage .rps { padding-inline: 6px; gap: 4px; }
+  .waddle-stage .rps strong { font-size: clamp(14px, 4.3vw, 16px); }
+  .waddle-stage .rps-moves button { padding-inline: 6px; }
+  .tic-tac-toe { --cell: 44px; }
+}
