@@ -347,6 +347,38 @@ another phone's partition commands. Local/manual builds and staging are
 expected at this point. Keep the working recovery image and the exact path that
 produced it as the reference for packaging.
 
+#### Recovery drivers and firmware
+
+Design PRP to boot and bring up storage, USB, display, touch, and networking
+even after Android has been removed. Use stock recovery as a reference for
+hardware dependencies and verify which ones PRP actually needs.
+
+- **Kernel drivers.** Start with a minimal PRP config and build required
+  drivers and their dependencies into the kernel (`=y`). A vendor GKI config
+  or stock `modules.load.recovery` list alone does not justify copying the
+  module set into PRP. If a driver must remain modular, document the specific
+  build or probe constraint. Ship only the required modules and dependencies
+  built against the PRP kernel in `linux-<id>-prp`. Load a module early only
+  when a boot step requires it. Load other modules when their feature starts.
+- **Shared firmware.** Identify the firmware and static configuration shared
+  by each supported hardware revision. Stage the recovery subset under
+  `/lib/firmware` in the initramfs from the same pinned, checksum-verified
+  source as `firmware-<id>`. See `device/firmware-xiaomi-ginkgo` and
+  `FIRMWARE_INCLUDE` in `PRP/configs/xiaomi-ginkgo.env`. Do not mount Android
+  `super` or `vendor` at runtime to fetch these files. Keep any userspace
+  helpers needed to initialize the hardware with the bundled files.
+- **Per-device data.** For hardware initialization, read factory partitions
+  such as `efs`, `nvdata`, or `persist` only for required data unique to that
+  physical unit, such as Wi-Fi calibration or a factory MAC address. Verify
+  the path on the target. Use read-only access, prevent journal replay, and
+  unmount promptly. Never include one phone's factory data in a shared image
+  or package.
+
+Test with a recovery build that has no fallback to Android's firmware files.
+Leave the phone's partitions intact. Measure the final recovery image including
+footers and signing metadata against the partition limit. If it does not fit,
+report the size breakdown and review the driver and firmware selection.
+
 ### Stage 2: MinKernel with a kernel
 
 Bring up MinKernel against the working kernel. Compare the MK boot image header
@@ -366,6 +398,8 @@ Write the `peacock-ports` packages now that PRP and MinKernel are proven:
 - `device/linux-<id>/` with the kernel source pin, normal and PRP configs,
   DTB selection, modules, and the two-pass build that emits both
   `linux-<id>` and the slimmed `linux-<id>-prp` subpackage;
+- `device/firmware-<id>/` when firmware is required, with the shared files
+  for PeacockOS and a verified subset bundled into PRP;
 - `device/minkernel-<id>/` and `device/prp-<id>/`;
 - `MinKernel/devices/<id>/profile.mk`,
   `MinKernel/devices/layouts/<id>.env`, and `PRP/configs/<id>.env`.
@@ -488,5 +522,10 @@ the published device/MK/PRP recipes together.
       mainline work, if any, is a separate optional series.
 - [ ] For a kernel port: both the normal and slimmed `-prp` subpackages build
       from one source tree (ginkgo pattern), and PRP uses the `-prp` package.
+- [ ] For a device port, essential PRP drivers are built in. The port notes
+      explain any required modules and when they load.
+- [ ] For a device port, PRP bundles the required shared firmware and fits the
+      recovery partition. Hardware initialization reads only unit-specific data
+      from factory partitions and works without Android's `super` or `vendor`.
 - [ ] No keys, logs, build outputs, work directories, or generated site data are
       staged.
